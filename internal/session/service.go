@@ -40,7 +40,7 @@ type Options struct {
 
 // Service 管理会话、运行生命周期、审批与事件分发。
 type Service struct {
-	store  Store
+	store  RunStore
 	models map[string]Model
 	opts   Options
 	logger *slog.Logger
@@ -65,7 +65,7 @@ type RunDetail struct {
 }
 
 // New 创建会话服务。
-func New(store Store, opts Options) (*Service, error) {
+func New(store RunStore, opts Options) (*Service, error) {
 	if store == nil {
 		return nil, errors.New("store 不能为空")
 	}
@@ -117,13 +117,10 @@ func New(store Store, opts Options) (*Service, error) {
 	}, nil
 }
 
-// CreateConversation 为当前操作者创建会话。
-func (s *Service) CreateConversation(ctx context.Context, owner string) (*Conversation, error) {
-	if owner == "" {
-		return nil, ErrInvalid
-	}
+// CreateConversation 创建本地会话。
+func (s *Service) CreateConversation(ctx context.Context) (*Conversation, error) {
 	conversation := Conversation{
-		ID: uuid.NewString(), Owner: owner, OwnerKind: OwnerKindUser, CreatedAt: time.Now(),
+		ID: uuid.NewString(), CreatedAt: time.Now(),
 	}
 	if err := s.store.CreateConversation(ctx, conversation); err != nil {
 		return nil, err
@@ -132,8 +129,8 @@ func (s *Service) CreateConversation(ctx context.Context, owner string) (*Conver
 }
 
 // Conversation 查询会话、消息和运行记录。
-func (s *Service) Conversation(ctx context.Context, actor, conversationID string) (*Conversation, []Message, []Run, error) {
-	conversation, err := s.owned(ctx, actor, conversationID)
+func (s *Service) Conversation(ctx context.Context, conversationID string) (*Conversation, []Message, []Run, error) {
+	conversation, err := s.store.Conversation(ctx, conversationID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -149,12 +146,12 @@ func (s *Service) Conversation(ctx context.Context, actor, conversationID string
 }
 
 // Submit 在用户消息和运行成功保存后返回；执行在后台继续，独立于本次请求连接。
-func (s *Service) Submit(ctx context.Context, actor, conversationID, content, modelName string) (*Run, error) {
+func (s *Service) Submit(ctx context.Context, conversationID, content, modelName string) (*Run, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, ErrInvalid
 	}
-	if _, err := s.owned(ctx, actor, conversationID); err != nil {
+	if _, err := s.store.Conversation(ctx, conversationID); err != nil {
 		return nil, err
 	}
 
@@ -212,12 +209,9 @@ func (s *Service) Submit(ctx context.Context, actor, conversationID, content, mo
 }
 
 // RunDetail 查询运行、工具执行与待审批项。
-func (s *Service) RunDetail(ctx context.Context, actor, runID string) (*RunDetail, error) {
+func (s *Service) RunDetail(ctx context.Context, runID string) (*RunDetail, error) {
 	run, err := s.store.Run(ctx, runID)
 	if err != nil {
-		return nil, err
-	}
-	if _, err := s.owned(ctx, actor, run.ConversationID); err != nil {
 		return nil, err
 	}
 	executions, err := s.store.ToolExecutions(ctx, runID)
@@ -232,12 +226,8 @@ func (s *Service) RunDetail(ctx context.Context, actor, runID string) (*RunDetai
 }
 
 // Cancel 主动取消运行。已经开始的工具副作用不会回滚。
-func (s *Service) Cancel(ctx context.Context, actor, runID string) error {
-	run, err := s.store.Run(ctx, runID)
-	if err != nil {
-		return err
-	}
-	if _, err := s.owned(ctx, actor, run.ConversationID); err != nil {
+func (s *Service) Cancel(ctx context.Context, runID string) error {
+	if _, err := s.store.Run(ctx, runID); err != nil {
 		return err
 	}
 
@@ -261,40 +251,6 @@ func (s *Service) Cancel(ctx context.Context, actor, runID string) error {
 
 	s.emit(runID, Event{Type: "run_status", Status: string(RunCanceled), Error: "用户主动取消"})
 	return nil
-}
-
-// CancelOwnerRuns 取消指定用户的全部活动运行，用于禁用账号。
-//
-// 由运行中服务的禁用检测循环调用；已被取消或已结束的运行不会重复处理。
-func (s *Service) CancelOwnerRuns(ctx context.Context, ownerID, reason string) (int, error) {
-	runs, err := s.store.ActiveRunsByOwner(ctx, ownerID)
-	if err != nil {
-		return 0, err
-	}
-
-	canceled := 0
-	for _, run := range runs {
-		updated, err := s.store.UpdateRunStatus(ctx, run.ID, RunCanceled, reason, ActiveRunStatuses()...)
-		if err != nil {
-			return canceled, err
-		}
-		if !updated {
-			continue
-		}
-		if err := s.store.InvalidateApprovals(ctx, run.ID); err != nil {
-			s.logger.Error("失效待审批项失败", "run_id", run.ID, "error", err)
-		}
-
-		s.mu.Lock()
-		active := s.active[run.ID]
-		s.mu.Unlock()
-		if active != nil {
-			active.cancel()
-		}
-		s.emit(run.ID, Event{Type: "run_status", Status: string(RunCanceled), Error: reason})
-		canceled++
-	}
-	return canceled, nil
 }
 
 // Shutdown 取消所有运行并等待其保存终态。
@@ -336,7 +292,7 @@ func (s *Service) execute(ctx context.Context, run Run, user string, model Model
 	}
 
 	hooks := newRunHooks(s, run)
-	runner := core.New(model.Provider, s.opts.Registry, hooks, s.emitter(run.ID))
+	runner := core.New(model.Provider, s.opts.Registry, hooks)
 	result, runErr := runner.Run(ctx, core.RunConfig{
 		SystemPrompt:    s.opts.SystemPrompt,
 		History:         groupTurns(history),
@@ -345,6 +301,7 @@ func (s *Service) execute(ctx context.Context, run Run, user string, model Model
 		MaxOutputTokens: model.MaxOutputTokens,
 		ContextWindow:   model.ContextWindow,
 		Budget:          s.opts.RunBudget,
+		OnText:          func(delta string) { s.emit(run.ID, Event{Type: "text_delta", Delta: delta}) },
 	})
 
 	status, reason := RunFailed, ""
@@ -390,34 +347,8 @@ func (s *Service) removeActive(runID string) {
 	}
 }
 
-func (s *Service) emitter(runID string) func(core.Event) {
-	return func(event core.Event) {
-		s.emit(runID, Event{
-			Type:       string(event.Type),
-			Delta:      event.Delta,
-			ToolCallID: event.ToolCallID,
-			ToolName:   event.ToolName,
-			Arguments:  event.Arguments,
-			ApprovalID: event.ApprovalID,
-			Status:     event.Status,
-			Error:      event.Error,
-		})
-	}
-}
-
 func (s *Service) persistContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), s.opts.PersistTimeout)
-}
-
-func (s *Service) owned(ctx context.Context, actor, conversationID string) (*Conversation, error) {
-	conversation, err := s.store.Conversation(ctx, conversationID)
-	if err != nil {
-		return nil, err
-	}
-	if conversation.OwnerKind != OwnerKindUser || conversation.Owner != actor {
-		return nil, ErrForbidden
-	}
-	return conversation, nil
 }
 
 func groupTurns(messages []Message) []core.Turn {

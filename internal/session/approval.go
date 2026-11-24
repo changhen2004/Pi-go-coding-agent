@@ -77,16 +77,9 @@ func (s *Service) awaitApproval(ctx context.Context, waiter *approvalWaiter) (Ap
 
 // Decide 记录审批决定并唤醒等待中的运行；不直接执行工具。
 // 重复决定、过期决定由存储层条件更新拒绝。
-func (s *Service) Decide(ctx context.Context, actor, approvalID string, approve bool) error {
+func (s *Service) Decide(ctx context.Context, approvalID string, approve bool) error {
 	approval, err := s.store.Approval(ctx, approvalID)
 	if err != nil {
-		return err
-	}
-	run, err := s.store.Run(ctx, approval.RunID)
-	if err != nil {
-		return err
-	}
-	if _, err := s.owned(ctx, actor, run.ConversationID); err != nil {
 		return err
 	}
 
@@ -94,7 +87,7 @@ func (s *Service) Decide(ctx context.Context, actor, approvalID string, approve 
 	if approve {
 		status = ApprovalApproved
 	}
-	updated, err := s.store.DecideApproval(ctx, approvalID, status, actor, time.Now())
+	updated, err := s.store.DecideApproval(ctx, approvalID, status, time.Now())
 	if err != nil {
 		return err
 	}
@@ -104,7 +97,7 @@ func (s *Service) Decide(ctx context.Context, actor, approvalID string, approve 
 	}
 
 	s.notifyWaiter(approvalID, status)
-	s.emit(run.ID, Event{
+	s.emit(approval.RunID, Event{
 		Type:       "approval_decided",
 		ApprovalID: approvalID,
 		Status:     string(status),

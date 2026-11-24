@@ -34,12 +34,6 @@ type fakeProvider struct {
 	seen      []llm.Request
 }
 
-func (p *fakeProvider) Name() string { return "fake" }
-
-func (p *fakeProvider) Chat(context.Context, llm.Request) (*llm.Response, error) {
-	return nil, nil
-}
-
 func (p *fakeProvider) ChatStream(_ context.Context, req llm.Request) (llm.Stream, error) {
 	p.seen = append(p.seen, req)
 	response := p.responses[p.index]
@@ -48,31 +42,16 @@ func (p *fakeProvider) ChatStream(_ context.Context, req llm.Request) (llm.Strea
 }
 
 type fakeHooks struct {
-	messages []llm.Message
 	began    int
 	beginErr error
 }
-
-func (h *fakeHooks) SaveMessages(_ context.Context, messages []llm.Message) error {
-	h.messages = append(h.messages, messages...)
-	return nil
-}
-
-func (h *fakeHooks) SaveDraft(context.Context, string) error { return nil }
 
 func (h *fakeHooks) BeginTool(context.Context, llm.ToolCall, tools.Tool, json.RawMessage) error {
 	h.began++
 	return h.beginErr
 }
 
-func (h *fakeHooks) EndTool(_ context.Context, call llm.ToolCall, _ ToolStatus, content string) error {
-	// 真实会话层会在同一事务中保存工具消息；测试里模拟这一行为。
-	h.messages = append(h.messages, llm.Message{
-		Role:       llm.RoleTool,
-		Content:    content,
-		ToolCallID: call.ID,
-		Name:       call.Function.Name,
-	})
+func (*fakeHooks) EndTool(context.Context, llm.ToolCall, ToolStatus, string) error {
 	return nil
 }
 
@@ -112,7 +91,7 @@ func TestRunnerExecutesToolAndContinues(t *testing.T) {
 		{Content: "完成", FinishReason: "stop"},
 	}}
 	hooks := &fakeHooks{}
-	runner := New(provider, newEchoRegistry(t, false, &executed), hooks, nil)
+	runner := New(provider, newEchoRegistry(t, false, &executed), hooks)
 
 	result, err := runner.Run(context.Background(), RunConfig{
 		User:            "开始",
@@ -130,8 +109,8 @@ func TestRunnerExecutesToolAndContinues(t *testing.T) {
 	if !executed {
 		t.Fatal("工具未执行")
 	}
-	if len(hooks.messages) != 3 {
-		t.Fatalf("保存消息数 = %d", len(hooks.messages))
+	if len(result.Messages) != 3 {
+		t.Fatalf("消息数 = %d", len(result.Messages))
 	}
 	if len(provider.seen) != 2 {
 		t.Fatalf("模型调用次数 = %d", len(provider.seen))
@@ -151,7 +130,7 @@ func TestRunnerBackfillsRejectedTool(t *testing.T) {
 		{Content: "好的", FinishReason: "stop"},
 	}}
 	hooks := &fakeHooks{beginErr: ErrToolRejected}
-	runner := New(provider, newEchoRegistry(t, true, &executed), hooks, nil)
+	runner := New(provider, newEchoRegistry(t, true, &executed), hooks)
 
 	result, err := runner.Run(context.Background(), RunConfig{
 		User:            "开始",
@@ -169,10 +148,39 @@ func TestRunnerBackfillsRejectedTool(t *testing.T) {
 	if executed {
 		t.Fatal("被拒绝的工具不应执行")
 	}
-	if len(hooks.messages) != 3 {
-		t.Fatalf("保存消息数 = %d", len(hooks.messages))
+	if len(result.Messages) != 3 {
+		t.Fatalf("消息数 = %d", len(result.Messages))
 	}
-	if !strings.Contains(hooks.messages[1].Content, "拒绝") {
-		t.Fatalf("拒绝结果未回填: %q", hooks.messages[1].Content)
+	if !strings.Contains(result.Messages[1].Content, "拒绝") {
+		t.Fatalf("拒绝结果未回填: %q", result.Messages[1].Content)
+	}
+}
+
+func TestRunnerBackfillsInvalidToolBeforeApproval(t *testing.T) {
+	for _, tc := range []struct{ name, args, want string }{
+		{"missing", `{}`, "工具不存在"},
+		{"echo", `[]`, "不是有效的 JSON 对象"},
+		{"echo", `null`, "不是有效的 JSON 对象"},
+	} {
+		t.Run(tc.name+"/"+tc.args, func(t *testing.T) {
+			executed := false
+			provider := &fakeProvider{responses: []*llm.Response{
+				toolCallResponse(tc.name, tc.args),
+				{Content: "完成", FinishReason: "stop"},
+			}}
+			hooks := &fakeHooks{}
+			runner := New(provider, newEchoRegistry(t, true, &executed), hooks)
+			if _, err := runner.Run(context.Background(), RunConfig{User: "开始"}); err != nil {
+				t.Fatal(err)
+			}
+			if hooks.began != 0 || executed {
+				t.Fatal("非法调用不应进入审批或执行")
+			}
+			messages := provider.seen[1].Messages
+			last := messages[len(messages)-1]
+			if last.Role != llm.RoleTool || last.ToolCallID != "call_1" || !strings.Contains(last.Content, tc.want) {
+				t.Fatalf("错误未回填给模型: %+v", last)
+			}
+		})
 	}
 }

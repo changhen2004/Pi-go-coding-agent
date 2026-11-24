@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,26 @@ import (
 	"Pigo-agent/internal/llm"
 	"Pigo-agent/internal/session"
 )
+
+func TestOpenRejectsAccountDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if _, err := old.Exec(`CREATE TABLE conversations(id TEXT PRIMARY KEY, owner TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := Open(path); err == nil {
+		db.Close()
+		t.Fatal("免登录服务不应打开账号数据库")
+	}
+	var changed int
+	if err := old.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'runs'`).Scan(&changed); err != nil || changed != 0 {
+		t.Fatalf("旧数据库被修改: runs=%d err=%v", changed, err)
+	}
+}
 
 // TestSessionStoreLifecycle 覆盖单活动运行约束、历史筛选、审批执行权与重启中断。
 func TestSessionStoreLifecycle(t *testing.T) {
@@ -22,7 +43,7 @@ func TestSessionStoreLifecycle(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 
-	if err := db.CreateConversation(ctx, session.Conversation{ID: "c1", Owner: "alice", CreatedAt: now}); err != nil {
+	if err := db.CreateConversation(ctx, session.Conversation{ID: "c1", CreatedAt: now}); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
 	}
 
@@ -106,11 +127,11 @@ func TestSessionStoreLifecycle(t *testing.T) {
 		t.Fatalf("等待审批状态 = %+v, %v", waiting, err)
 	}
 
-	decided, err := db.DecideApproval(ctx, "a1", session.ApprovalApproved, "alice", time.Now())
+	decided, err := db.DecideApproval(ctx, "a1", session.ApprovalApproved, time.Now())
 	if err != nil || !decided {
 		t.Fatalf("DecideApproval = %v, %v", decided, err)
 	}
-	if again, _ := db.DecideApproval(ctx, "a1", session.ApprovalApproved, "alice", time.Now()); again {
+	if again, _ := db.DecideApproval(ctx, "a1", session.ApprovalApproved, time.Now()); again {
 		t.Fatal("重复批准不应成功")
 	}
 

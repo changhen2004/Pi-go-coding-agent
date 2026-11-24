@@ -15,13 +15,9 @@ import (
 
 // CreateConversation 保存会话。
 func (d *DB) CreateConversation(ctx context.Context, conversation session.Conversation) error {
-	kind := conversation.OwnerKind
-	if kind == "" {
-		kind = session.OwnerKindUser
-	}
 	_, err := d.db.ExecContext(ctx,
-		`INSERT INTO conversations (id, owner, owner_kind, created_at) VALUES (?, ?, ?, ?)`,
-		conversation.ID, conversation.Owner, kind, millis(conversation.CreatedAt))
+		`INSERT INTO conversations (id, created_at) VALUES (?, ?)`,
+		conversation.ID, millis(conversation.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("创建会话: %w", err)
 	}
@@ -33,8 +29,8 @@ func (d *DB) Conversation(ctx context.Context, id string) (*session.Conversation
 	var conversation session.Conversation
 	var created int64
 	err := d.db.QueryRowContext(ctx,
-		`SELECT id, owner, owner_kind, created_at FROM conversations WHERE id = ?`, id).
-		Scan(&conversation.ID, &conversation.Owner, &conversation.OwnerKind, &created)
+		`SELECT id, created_at FROM conversations WHERE id = ?`, id).
+		Scan(&conversation.ID, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, session.ErrNotFound
 	}
@@ -93,32 +89,6 @@ func (d *DB) Runs(ctx context.Context, conversationID string) ([]session.Run, er
 		 FROM runs WHERE conversation_id = ? ORDER BY created_at`, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("查询运行列表: %w", err)
-	}
-	defer rows.Close()
-
-	var out []session.Run
-	for rows.Next() {
-		run, err := scanRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *run)
-	}
-	return out, rows.Err()
-}
-
-// ActiveRunsByOwner 查询指定新用户的活动运行。
-func (d *DB) ActiveRunsByOwner(ctx context.Context, ownerID string) ([]session.Run, error) {
-	rows, err := d.db.QueryContext(ctx,
-		`SELECT r.id, r.conversation_id, r.model, r.status, r.budget_ms, r.reason,
-		        r.process_id, r.created_at, r.updated_at
-		 FROM runs r
-		 JOIN conversations c ON c.id = r.conversation_id
-		 WHERE c.owner = ? AND c.owner_kind = 'user'
-		   AND r.status IN ('running', 'waiting_approval')
-		 ORDER BY r.created_at`, ownerID)
-	if err != nil {
-		return nil, fmt.Errorf("查询用户活动运行: %w", err)
 	}
 	defer rows.Close()
 
@@ -284,8 +254,8 @@ func (d *DB) BeginApproval(ctx context.Context, execution session.ToolExecution,
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO approvals (id, tool_execution_id, run_id, status, operator, expires_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, '', ?, ?, ?)`,
+		`INSERT INTO approvals (id, tool_execution_id, run_id, status, expires_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		approval.ID, approval.ToolExecutionID, approval.RunID, string(approval.Status),
 		approval.ExpiresAt.UnixMilli(), millis(approval.CreatedAt), millis(approval.UpdatedAt)); err != nil {
 		return false, fmt.Errorf("创建审批记录: %w", err)
@@ -367,11 +337,11 @@ func (d *DB) ExpireApproval(ctx context.Context, approvalID string, now time.Tim
 }
 
 // DecideApproval 原子记录审批决定；过期或重复决定返回 false。
-func (d *DB) DecideApproval(ctx context.Context, approvalID string, status session.ApprovalStatus, operator string, now time.Time) (bool, error) {
+func (d *DB) DecideApproval(ctx context.Context, approvalID string, status session.ApprovalStatus, now time.Time) (bool, error) {
 	result, err := d.db.ExecContext(ctx,
-		`UPDATE approvals SET status = ?, operator = ?, updated_at = ?
+		`UPDATE approvals SET status = ?, updated_at = ?
 		 WHERE id = ? AND status = 'pending' AND expires_at > ?`,
-		string(status), operator, now.UnixMilli(), approvalID, now.UnixMilli())
+		string(status), now.UnixMilli(), approvalID, now.UnixMilli())
 	if err != nil {
 		return false, fmt.Errorf("记录审批决定: %w", err)
 	}
@@ -394,7 +364,7 @@ func (d *DB) InvalidateApprovals(ctx context.Context, runID string) error {
 // Approval 查询审批。
 func (d *DB) Approval(ctx context.Context, id string) (*session.Approval, error) {
 	row := d.db.QueryRowContext(ctx,
-		`SELECT id, tool_execution_id, run_id, status, operator, expires_at, created_at, updated_at
+		`SELECT id, tool_execution_id, run_id, status, expires_at, created_at, updated_at
 		 FROM approvals WHERE id = ?`, id)
 	approval, err := scanApproval(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -409,7 +379,7 @@ func (d *DB) Approval(ctx context.Context, id string) (*session.Approval, error)
 // PendingApprovals 查询运行的待审批项。
 func (d *DB) PendingApprovals(ctx context.Context, runID string) ([]session.Approval, error) {
 	rows, err := d.db.QueryContext(ctx,
-		`SELECT id, tool_execution_id, run_id, status, operator, expires_at, created_at, updated_at
+		`SELECT id, tool_execution_id, run_id, status, expires_at, created_at, updated_at
 		 FROM approvals WHERE run_id = ? AND status = 'pending' ORDER BY created_at`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("查询待审批项: %w", err)
@@ -605,7 +575,7 @@ func scanApproval(row rowScanner) (*session.Approval, error) {
 	var status string
 	var expires, created, updated int64
 	err := row.Scan(&approval.ID, &approval.ToolExecutionID, &approval.RunID, &status,
-		&approval.Operator, &expires, &created, &updated)
+		&expires, &created, &updated)
 	if err != nil {
 		return nil, err
 	}

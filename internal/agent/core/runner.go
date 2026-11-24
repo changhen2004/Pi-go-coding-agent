@@ -1,7 +1,4 @@
 // Package core 实现单次运行的模型/工具循环。
-//
-// 核心不访问数据库，也不保存会话：完整消息和工具状态通过 Hooks 同步交给会话层，
-// 展示事件通过 Emit 交给有界分发器。
 package core
 
 import (
@@ -44,25 +41,25 @@ const (
 var (
 	// ErrToolRejected 表示用户拒绝了需要审批的工具调用。
 	ErrToolRejected = errors.New("工具调用被用户拒绝")
-	// ErrApprovalExpired 表示审批在有效期内未被批准。
+	// ErrApprovalExpired 表示工具审批已过期。
 	ErrApprovalExpired = errors.New("审批已过期")
-	// ErrRunSuperseded 表示运行已被取消或在重启后失效。
+	// ErrRunSuperseded 表示运行已取消或失效。
 	ErrRunSuperseded = errors.New("运行已失效")
 )
 
-// Hooks 是核心与会话层的同步契约。
-//
-// 所有保存方法返回 nil 后才能继续后续模型或工具调用；返回错误会立即停止运行。
+// Hooks 负责工具审批与执行状态展示。
 type Hooks interface {
-	// SaveMessages 同步保存完整的新消息。
-	SaveMessages(ctx context.Context, messages []llm.Message) error
-	// SaveDraft 保存未完成的流式文本草稿。
-	SaveDraft(ctx context.Context, content string) error
-	// BeginTool 保存工具执行记录；需要审批时阻塞等待并取得执行权。
+	// BeginTool 在工具执行前等待审批。
 	// 返回 ErrToolRejected 表示用户拒绝，调用方应以 ToolRejected 调用 EndTool。
 	BeginTool(ctx context.Context, call llm.ToolCall, tool tools.Tool, args json.RawMessage) error
-	// EndTool 在同一事务中保存工具执行结果与对应工具消息。
+	// EndTool 报告工具的执行状态。
 	EndTool(ctx context.Context, call llm.ToolCall, status ToolStatus, content string) error
+}
+
+// messageHooks 是启用会话持久化时才实现的可选钩子。
+type messageHooks interface {
+	SaveMessages(context.Context, []llm.Message) error
+	SaveDraft(context.Context, string) error
 }
 
 // RunConfig 是一次运行所需的全部输入。
@@ -74,6 +71,7 @@ type RunConfig struct {
 	MaxOutputTokens int
 	ContextWindow   int
 	Budget          time.Duration
+	OnText          func(string)
 }
 
 // Result 是一次运行的输出。
@@ -89,12 +87,13 @@ type Runner struct {
 	provider llm.Provider
 	registry *tools.Registry
 	hooks    Hooks
-	emit     func(Event)
+	messages messageHooks
 }
 
-// New 创建 Runner。emit 可以为 nil。
-func New(provider llm.Provider, registry *tools.Registry, hooks Hooks, emit func(Event)) *Runner {
-	return &Runner{provider: provider, registry: registry, hooks: hooks, emit: emit}
+// New 创建 Runner。
+func New(provider llm.Provider, registry *tools.Registry, hooks Hooks) *Runner {
+	messages, _ := hooks.(messageHooks)
+	return &Runner{provider: provider, registry: registry, hooks: hooks, messages: messages}
 }
 
 // Run 执行循环，直到模型正常完成、取消、超时或达到轮数上限。
@@ -124,7 +123,7 @@ func (r *Runner) Run(ctx context.Context, cfg RunConfig) (*Result, error) {
 			Messages:  input,
 			Tools:     toolDefs,
 			MaxTokens: cfg.MaxOutputTokens,
-		})
+		}, cfg.OnText)
 		if err != nil {
 			status, reason := classify(ctx, budget, err)
 			r.saveDraft(partial)
@@ -144,7 +143,7 @@ func (r *Runner) Run(ctx context.Context, cfg RunConfig) (*Result, error) {
 			Content:   resp.Content,
 			ToolCalls: resp.ToolCalls,
 		}
-		if err := r.hooks.SaveMessages(ctx, []llm.Message{assistant}); err != nil {
+		if err := r.saveMessage(ctx, assistant); err != nil {
 			return r.finish(StatusFailed, "保存模型消息失败: "+err.Error(), produced, resp.Content)
 		}
 		produced = append(produced, assistant)
@@ -217,7 +216,7 @@ func (r *Runner) executeTool(ctx context.Context, budget *runBudget, call llm.To
 	}
 
 	toolCtx, cancel := budget.context(ctx)
-	result, runErr := r.registry.Execute(toolCtx, tool.Name, args)
+	result, runErr := tool.Run(toolCtx, args)
 	toolCtxErr := toolCtx.Err()
 	cancel()
 
@@ -260,13 +259,25 @@ func (r *Runner) executeTool(ctx context.Context, budget *runBudget, call llm.To
 	}
 }
 
-// backfill 保存一条未实际执行的工具调用错误消息（未知工具、非法参数）。
 func (r *Runner) backfill(ctx context.Context, call llm.ToolCall, content string) toolOutcome {
 	msg := toolMessage(call, content)
-	if err := r.hooks.SaveMessages(ctx, []llm.Message{msg}); err != nil {
+	if err := r.saveMessage(ctx, msg); err != nil {
 		return toolOutcome{abort: StatusFailed, reason: "保存工具结果失败: " + err.Error()}
 	}
 	return toolOutcome{message: msg}
+}
+
+func (r *Runner) saveMessage(ctx context.Context, msg llm.Message) error {
+	if r.messages == nil {
+		return nil
+	}
+	return r.messages.SaveMessages(ctx, []llm.Message{msg})
+}
+
+func (r *Runner) saveDraft(content string) {
+	if r.messages != nil && strings.TrimSpace(content) != "" {
+		_ = r.messages.SaveDraft(context.Background(), content)
+	}
 }
 
 func toolMessage(call llm.ToolCall, content string) llm.Message {
@@ -278,7 +289,7 @@ func toolMessage(call llm.ToolCall, content string) llm.Message {
 	}
 }
 
-func (r *Runner) callModel(ctx context.Context, budget *runBudget, req llm.Request) (*llm.Response, string, error) {
+func (r *Runner) callModel(ctx context.Context, budget *runBudget, req llm.Request, onText func(string)) (*llm.Response, string, error) {
 	callCtx, cancel := budget.context(ctx)
 	defer cancel()
 
@@ -299,7 +310,9 @@ func (r *Runner) callModel(ctx context.Context, budget *runBudget, req llm.Reque
 		}
 		if chunk.Content != "" {
 			partial.WriteString(chunk.Content)
-			r.emitEvent(Event{Type: EventTextDelta, Delta: chunk.Content})
+			if onText != nil {
+				onText(chunk.Content)
+			}
 		}
 	}
 
@@ -311,19 +324,6 @@ func (r *Runner) callModel(ctx context.Context, budget *runBudget, req llm.Reque
 		resp.Content = partial.String()
 	}
 	return resp, partial.String(), nil
-}
-
-func (r *Runner) saveDraft(content string) {
-	if strings.TrimSpace(content) == "" {
-		return
-	}
-	_ = r.hooks.SaveDraft(context.Background(), content)
-}
-
-func (r *Runner) emitEvent(ev Event) {
-	if r.emit != nil {
-		r.emit(ev)
-	}
 }
 
 func (r *Runner) finish(status Status, reason string, produced []llm.Message, content string) (*Result, error) {

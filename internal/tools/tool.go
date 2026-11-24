@@ -1,4 +1,4 @@
-// Package tools 定义工具契约、注册表与统一执行入口。
+// Package tools 定义工具契约和注册表。
 package tools
 
 import (
@@ -19,14 +19,8 @@ type Tool struct {
 	Run              func(ctx context.Context, args json.RawMessage) (string, error)
 }
 
-var (
-	// ErrUnknownTool 表示模型调用了未注册的工具。
-	ErrUnknownTool = errors.New("工具不存在")
-	// ErrInvalidArgs 表示工具参数不是合法 JSON 对象。
-	ErrInvalidArgs = errors.New("工具参数无效")
-	// ErrResultUnknown 表示外部操作已经开始，但无法确认是否成功。
-	ErrResultUnknown = errors.New("外部操作结果未知")
-)
+// ErrResultUnknown 表示外部操作已经开始，但无法确认是否成功。
+var ErrResultUnknown = errors.New("外部操作结果未知")
 
 // UnknownError 标记“结果未知”的工具错误。
 //

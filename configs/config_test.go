@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,28 +16,19 @@ func writeConfig(t *testing.T, body string) string {
 	return path
 }
 
-const baseConfig = `
-llm:
-  base_url: https://example.test/v1
-  model: test-model
-`
-
-func TestValidateBusinessEnablement(t *testing.T) {
-	cfg, err := Load(writeConfig(t, baseConfig+`
-prometheus:
-  enabled: true
-`))
+func TestValidateRAGEnablement(t *testing.T) {
+	t.Setenv("AGENT_RAG_ENABLED", "")
+	t.Setenv("EMBEDDING_BASE_URL", "")
+	t.Setenv("EMBEDDING_MODEL", "")
+	cfg, err := Load(writeConfig(t, "rag: {enabled: false}"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "prometheus.url") {
-		t.Fatalf("prometheus 配置错误 = %v", err)
+	if err := cfg.ValidateRAG(); err == nil || !strings.Contains(err.Error(), "rag.enabled") {
+		t.Fatalf("未启用 RAG 的错误 = %v", err)
 	}
 
-	cfg, err = Load(writeConfig(t, baseConfig+`
-rag:
-  enabled: true
-`))
+	cfg, err = Load(writeConfig(t, "rag: {enabled: true}"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,29 +38,22 @@ rag:
 }
 
 func TestDefaultsAndEnvironmentOverrides(t *testing.T) {
-	t.Setenv("AGENT_SESSION_TTL", "2h")
-	t.Setenv("PROMETHEUS_URL", "http://prometheus.test:9090")
-	cfg, err := Load(writeConfig(t, baseConfig+`
-agent_service:
-  listen_addr: 127.0.0.1:9999
-`+fmt.Sprintf(`
-prometheus:
-  enabled: true
-  url: %s
-`, "${PROMETHEUS_URL}")))
+	t.Setenv("AGENT_RAG_ENABLED", "true")
+	t.Setenv("AGENT_TOOL_TIMEOUT", "2s")
+	t.Setenv("EMBEDDING_BASE_URL", "http://embedding.test/v1")
+	t.Setenv("EMBEDDING_MODEL", "test-model")
+	t.Setenv("QDRANT_URL", "127.0.0.1:6334")
+	cfg, err := Load(writeConfig(t, "rag: {enabled: false}"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.SessionTTL().Hours() != 2 {
-		t.Fatalf("session ttl = %v", cfg.SessionTTL())
+	if cfg.Tool.TimeoutSeconds != 2 || cfg.Embedding.BaseURL != "http://embedding.test/v1" {
+		t.Fatal("环境变量覆盖未生效")
 	}
-	if cfg.Prometheus.URL != "http://prometheus.test:9090" {
-		t.Fatalf("prometheus url = %s", cfg.Prometheus.URL)
+	if cfg.Qdrant.Dim != 768 || cfg.RAG.TopK != 8 {
+		t.Fatal("默认值未生效")
 	}
-	if cfg.Auth.LoginMaxAttempts != 5 || cfg.Tool.TimeoutSeconds != 30 {
-		t.Fatalf("默认值未生效: %+v %+v", cfg.Auth, cfg.Tool)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
+	if err := cfg.ValidateRAG(); err != nil {
+		t.Fatal(err)
 	}
 }

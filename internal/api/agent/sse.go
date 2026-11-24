@@ -6,23 +6,22 @@ import (
 	"net/http"
 	"time"
 
-	"Pigo-agent/internal/auth"
 	"Pigo-agent/internal/session"
 )
 
 // streamEvents 订阅运行事件。客户端断连只退订，不影响后台执行。
-func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
+func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
 
-	// 先校验归属，再订阅；随后重新读取快照，避免漏掉订阅前已发生的事件。
-	if _, err := s.svc.RunDetail(r.Context(), identity.UserID, runID); err != nil {
+	// 先确认运行存在，再订阅；随后重新读取快照，避免漏掉订阅前已发生的事件。
+	if _, err := s.svc.RunDetail(r.Context(), runID); err != nil {
 		s.writeServiceError(w, err)
 		return
 	}
 	events, unsubscribe := s.svc.Subscribe(runID)
 	defer unsubscribe()
 
-	detail, err := s.svc.RunDetail(r.Context(), identity.UserID, runID)
+	detail, err := s.svc.RunDetail(r.Context(), runID)
 	if err != nil {
 		s.writeServiceError(w, err)
 		return

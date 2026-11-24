@@ -1,4 +1,3 @@
-// Package session 负责会话身份、历史加载、运行协调、审批与持久化。
 package session
 
 import (
@@ -7,17 +6,9 @@ import (
 	"Pigo-agent/internal/llm"
 )
 
-// 会话归属类型：user 为新账号的稳定用户 ID，legacy 为旧固定 Token 操作者。
-const (
-	OwnerKindUser   = "user"
-	OwnerKindLegacy = "legacy"
-)
-
-// Conversation 是会话身份。新会话的 owner 是稳定用户 ID。
+// Conversation 是本地 HTTP 会话。
 type Conversation struct {
 	ID        string    `json:"id"`
-	Owner     string    `json:"owner"`
-	OwnerKind string    `json:"owner_kind"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -141,7 +132,6 @@ type Approval struct {
 	ToolExecutionID string         `json:"tool_execution_id"`
 	RunID           string         `json:"run_id"`
 	Status          ApprovalStatus `json:"status"`
-	Operator        string         `json:"operator,omitempty"`
 	ExpiresAt       time.Time      `json:"expires_at"`
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`

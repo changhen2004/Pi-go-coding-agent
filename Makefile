@@ -1,32 +1,23 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-BINARY_AGENT := bin/gooncall-agent
-BINARY_ADMIN := bin/gooncall-agentadmin
-BINARY_KNOWLEDGE := bin/gooncall-knowledge
-BINARY_RAGEVAL := bin/gooncall-rageval
+BINARY_HTTP := bin/agent-http
+BINARY_KNOWLEDGE := bin/knowledgeimport
+BINARY_RAGEVAL := bin/rageval
 
-.PHONY: help build build-agent run-agent admin knowledge-import rag-eval test vet fmt lint tidy up down clean
+.PHONY: help build run-agent knowledge-import rag-eval test test-race vet fmt lint tidy up down clean
 
 help: ## 显示帮助
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
-build: ## 构建 Agent、账号管理、知识导入与评测命令
+build: ## 构建本机 HTTP、知识导入与评测命令
 	@mkdir -p bin
-	go build -buildvcs=false -o $(BINARY_AGENT) ./cmd/agent
-	go build -buildvcs=false -o $(BINARY_ADMIN) ./cmd/agentadmin
+	go build -buildvcs=false -o $(BINARY_HTTP) ./cmd/agent
 	go build -buildvcs=false -o $(BINARY_KNOWLEDGE) ./cmd/knowledgeimport
 	go build -buildvcs=false -o $(BINARY_RAGEVAL) ./cmd/rageval
 
-build-agent: ## 只构建 Agent 服务
-	@mkdir -p bin
-	go build -buildvcs=false -o $(BINARY_AGENT) ./cmd/agent
-
-run-agent: ## 本地运行 Agent 服务（默认 :8091）
+run-agent: ## 启动本机 HTTP 服务
 	go run ./cmd/agent
-
-admin: ## 本地账号管理（需在 -- 后传子命令）
-	go run ./cmd/agentadmin
 
 knowledge-import: ## 导入 Runbook 知识库（需启用 RAG）
 	go run ./cmd/knowledgeimport
@@ -38,7 +29,7 @@ test: ## 运行全部测试
 	go test ./... -count=1
 
 test-race: ## 运行关键并发测试
-	go test -race ./internal/auth/... ./internal/session/... ./internal/api/agent/... -count=1
+	go test -race ./internal/agent/core ./internal/api/agent ./internal/llm ./internal/session ./internal/store ./internal/tools/... -count=1
 
 vet: ## go vet
 	go vet ./...
@@ -52,10 +43,10 @@ lint: ## golangci-lint（如已安装）
 tidy: ## 整理依赖
 	go mod tidy
 
-up: ## 启动本地基础设施（Qdrant / RabbitMQ / Prometheus）
-	docker compose up -d qdrant rabbitmq prometheus
+up: ## 启动 RAG 使用的本地 Qdrant
+	docker compose up -d qdrant
 
-down: ## 停止本地基础设施
+down: ## 停止本地 Qdrant
 	docker compose down
 
 clean: ## 清理构建产物

@@ -70,7 +70,7 @@ type Request struct {
 	Temperature *float64
 }
 
-// Response 是普通调用的完整结果。
+// Response 是流结束后的完整结果。
 type Response struct {
 	Content      string
 	ToolCalls    []ToolCall
@@ -106,8 +106,6 @@ type Stream interface {
 
 // Provider 是 OpenAI 兼容模型连接的统一抽象。
 type Provider interface {
-	Name() string
-	Chat(ctx context.Context, req Request) (*Response, error)
 	ChatStream(ctx context.Context, req Request) (Stream, error)
 }
 

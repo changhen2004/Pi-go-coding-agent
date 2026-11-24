@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -13,7 +12,7 @@ import (
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// Registry 保存工具定义，支持注册、查询、列出与统一执行。
+// Registry 保存工具定义，支持注册、查询和列出。
 type Registry struct {
 	mu    sync.RWMutex
 	tools map[string]Tool
@@ -98,20 +97,4 @@ func (r *Registry) Definitions() []llm.Tool {
 		})
 	}
 	return out
-}
-
-// Execute 是工具的统一执行入口：检查存在性、解析参数，再调用工具。
-func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (string, error) {
-	t, ok := r.Get(name)
-	if !ok {
-		return "", ErrUnknownTool
-	}
-	if len(args) == 0 {
-		args = json.RawMessage(`{}`)
-	}
-	var object map[string]any
-	if err := json.Unmarshal(args, &object); err != nil || object == nil {
-		return "", ErrInvalidArgs
-	}
-	return t.Run(ctx, args)
 }

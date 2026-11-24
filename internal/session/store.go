@@ -9,8 +9,6 @@ import (
 var (
 	// ErrNotFound 表示记录不存在。
 	ErrNotFound = errors.New("记录不存在")
-	// ErrForbidden 表示调用方无权操作该会话。
-	ErrForbidden = errors.New("无权操作该会话")
 	// ErrRunActive 表示会话已有活动运行。
 	ErrRunActive = errors.New("会话已有运行中的任务")
 	// ErrConflict 表示状态冲突（重复决定、已取消等）。
@@ -19,11 +17,11 @@ var (
 	ErrInvalid = errors.New("请求参数无效")
 )
 
-// Store 是会话层需要的持久化契约。
+// RunStore 是会话层需要的持久化契约。
 //
 // 关键写操作在实现中必须使用事务或条件更新，保证并发下不会出现两个活动运行、
 // 重复工具执行或丢失工具配对记录。
-type Store interface {
+type RunStore interface {
 	CreateConversation(ctx context.Context, conversation Conversation) error
 	Conversation(ctx context.Context, id string) (*Conversation, error)
 
@@ -32,9 +30,6 @@ type Store interface {
 	StartRun(ctx context.Context, run Run, userMessage Message) error
 	Run(ctx context.Context, id string) (*Run, error)
 	Runs(ctx context.Context, conversationID string) ([]Run, error)
-	// ActiveRunsByOwner 返回属于指定新用户的活动运行（用于禁用账号时取消运行）。
-	ActiveRunsByOwner(ctx context.Context, ownerID string) ([]Run, error)
-
 	// Messages 返回全部消息（含草稿），用于会话查询。
 	Messages(ctx context.Context, conversationID string) ([]Message, error)
 	// CompletedHistory 返回已完成且消息完整的运行消息，按运行时间与序号排序。
@@ -55,7 +50,7 @@ type Store interface {
 	// 成功时把运行恢复为 running。
 	ClaimApproval(ctx context.Context, approvalID string, now time.Time) (bool, error)
 	ExpireApproval(ctx context.Context, approvalID string, now time.Time) (bool, error)
-	DecideApproval(ctx context.Context, approvalID string, status ApprovalStatus, operator string, now time.Time) (bool, error)
+	DecideApproval(ctx context.Context, approvalID string, status ApprovalStatus, now time.Time) (bool, error)
 	InvalidateApprovals(ctx context.Context, runID string) error
 	Approval(ctx context.Context, id string) (*Approval, error)
 	PendingApprovals(ctx context.Context, runID string) ([]Approval, error)

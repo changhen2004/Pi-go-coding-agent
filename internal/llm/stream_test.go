@@ -16,7 +16,7 @@ func TestStreamAssemblesFragmentedToolCall(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		lines := []string{
 			`data: {"choices":[{"delta":{"content":"正在读取"},"finish_reason":null}]}`,
-			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"demo_read_file","arguments":"{\"pa"}}]}}]}`,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"pa"}}]}}]}`,
 			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a.txt\"}"}}]},"finish_reason":"tool_calls"}]}`,
 			`data: [DONE]`,
 		}
@@ -27,7 +27,7 @@ func TestStreamAssemblesFragmentedToolCall(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := NewOpenAI("test", server.URL, "", "test-model")
+	provider := NewOpenAI(server.URL, "", "test-model")
 	stream, err := provider.ChatStream(context.Background(), Request{})
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
@@ -57,7 +57,7 @@ func TestStreamAssemblesFragmentedToolCall(t *testing.T) {
 		t.Fatalf("tool calls = %d", len(response.ToolCalls))
 	}
 	call := response.ToolCalls[0]
-	if call.ID != "call_1" || call.Function.Name != "demo_read_file" {
+	if call.ID != "call_1" || call.Function.Name != "read_file" {
 		t.Fatalf("tool call = %+v", call)
 	}
 	if call.Function.Arguments != `{"path":"a.txt"}` {
@@ -72,7 +72,7 @@ func TestStreamRejectsTruncatedResponse(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := NewOpenAI("test", server.URL, "", "test-model")
+	provider := NewOpenAI(server.URL, "", "test-model")
 	stream, err := provider.ChatStream(context.Background(), Request{})
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)

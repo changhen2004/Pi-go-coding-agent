@@ -21,12 +21,6 @@ type fakeProvider struct {
 	index     int
 }
 
-func (p *fakeProvider) Name() string { return "fake" }
-
-func (p *fakeProvider) Chat(context.Context, llm.Request) (*llm.Response, error) {
-	return nil, errors.New("测试中不使用普通调用")
-}
-
 func (p *fakeProvider) ChatStream(context.Context, llm.Request) (llm.Stream, error) {
 	response := p.responses[p.index]
 	if p.index < len(p.responses)-1 {
@@ -101,39 +95,39 @@ func TestApprovalFlowEndToEnd(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	conversation, err := svc.CreateConversation(ctx, "alice")
+	conversation, err := svc.CreateConversation(ctx)
 	if err != nil {
 		t.Fatalf("CreateConversation: %v", err)
 	}
-	run, err := svc.Submit(ctx, "alice", conversation.ID, "请写入文件", "")
+	run, err := svc.Submit(ctx, conversation.ID, "请写入文件", "")
 	if err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
 
 	waitFor(t, func() bool {
-		detail, err := svc.RunDetail(ctx, "alice", run.ID)
+		detail, err := svc.RunDetail(ctx, run.ID)
 		return err == nil && detail.Run.Status == session.RunWaitingApproval && len(detail.Approvals) == 1
 	})
 
 	// 等待审批期间，同一会话的新消息直接拒绝。
-	if _, err := svc.Submit(ctx, "alice", conversation.ID, "再来一条", ""); !errors.Is(err, session.ErrRunActive) {
+	if _, err := svc.Submit(ctx, conversation.ID, "再来一条", ""); !errors.Is(err, session.ErrRunActive) {
 		t.Fatalf("并发提交错误 = %v", err)
 	}
 
-	detail, err := svc.RunDetail(ctx, "alice", run.ID)
+	detail, err := svc.RunDetail(ctx, run.ID)
 	if err != nil {
 		t.Fatalf("RunDetail: %v", err)
 	}
 	approval := detail.Approvals[0]
-	if err := svc.Decide(ctx, "alice", approval.ID, true); err != nil {
+	if err := svc.Decide(ctx, approval.ID, true); err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
-	if err := svc.Decide(ctx, "alice", approval.ID, true); !errors.Is(err, session.ErrConflict) {
+	if err := svc.Decide(ctx, approval.ID, true); !errors.Is(err, session.ErrConflict) {
 		t.Fatalf("重复批准错误 = %v", err)
 	}
 
 	waitFor(t, func() bool {
-		detail, err := svc.RunDetail(ctx, "alice", run.ID)
+		detail, err := svc.RunDetail(ctx, run.ID)
 		return err == nil && detail.Run.Status == session.RunCompleted
 	})
 	select {
@@ -142,7 +136,7 @@ func TestApprovalFlowEndToEnd(t *testing.T) {
 		t.Fatal("审批通过后工具未执行")
 	}
 
-	_, messages, _, err := svc.Conversation(ctx, "alice", conversation.ID)
+	_, messages, _, err := svc.Conversation(ctx, conversation.ID)
 	if err != nil {
 		t.Fatalf("Conversation: %v", err)
 	}
@@ -159,7 +153,7 @@ func TestApprovalFlowEndToEnd(t *testing.T) {
 		t.Fatalf("消息记录不完整: %+v", messages)
 	}
 
-	detail, err = svc.RunDetail(ctx, "alice", run.ID)
+	detail, err = svc.RunDetail(ctx, run.ID)
 	if err != nil {
 		t.Fatalf("RunDetail: %v", err)
 	}

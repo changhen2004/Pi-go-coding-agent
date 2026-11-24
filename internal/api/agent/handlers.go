@@ -1,11 +1,9 @@
 package agent
 
 import (
-	"errors"
 	"net/http"
 	"time"
 
-	"Pigo-agent/internal/auth"
 	"Pigo-agent/internal/session"
 )
 
@@ -13,47 +11,8 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-
-	result, err := s.auth.Login(r.Context(), body.Username, body.Password, clientKey(r))
-	if err != nil {
-		switch {
-		case errors.Is(err, auth.ErrTooManyAttempts):
-			writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
-		case errors.Is(err, auth.ErrInvalidCredentials):
-			writeError(w, http.StatusUnauthorized, "用户名或密码错误")
-		default:
-			s.logger.Error("登录失败", "error", err)
-			writeError(w, http.StatusInternalServerError, "内部错误")
-		}
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-// logout 只撤销当前 Token；重复退出保持幂等，不取消后台运行。
-func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if err := s.auth.Logout(r.Context(), bearerToken(r)); err != nil {
-		s.logger.Error("退出登录失败", "error", err)
-		writeError(w, http.StatusInternalServerError, "内部错误")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) me(w http.ResponseWriter, _ *http.Request, identity *auth.Identity) {
-	writeJSON(w, http.StatusOK, identity)
-}
-
-func (s *Server) createConversation(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
-	conversation, err := s.svc.CreateConversation(r.Context(), identity.UserID)
+func (s *Server) createConversation(w http.ResponseWriter, r *http.Request) {
+	conversation, err := s.svc.CreateConversation(r.Context())
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
@@ -61,8 +20,8 @@ func (s *Server) createConversation(w http.ResponseWriter, r *http.Request, iden
 	writeJSON(w, http.StatusCreated, conversation)
 }
 
-func (s *Server) getConversation(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
-	conversation, messages, runs, err := s.svc.Conversation(r.Context(), identity.UserID, r.PathValue("id"))
+func (s *Server) getConversation(w http.ResponseWriter, r *http.Request) {
+	conversation, messages, runs, err := s.svc.Conversation(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
@@ -74,7 +33,7 @@ func (s *Server) getConversation(w http.ResponseWriter, r *http.Request, identit
 	})
 }
 
-func (s *Server) submitMessage(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
+func (s *Server) submitMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Content string `json:"content"`
 		Model   string `json:"model"`
@@ -83,7 +42,7 @@ func (s *Server) submitMessage(w http.ResponseWriter, r *http.Request, identity 
 		return
 	}
 
-	run, err := s.svc.Submit(r.Context(), identity.UserID, r.PathValue("id"), body.Content, body.Model)
+	run, err := s.svc.Submit(r.Context(), r.PathValue("id"), body.Content, body.Model)
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
@@ -95,8 +54,8 @@ func (s *Server) submitMessage(w http.ResponseWriter, r *http.Request, identity 
 	})
 }
 
-func (s *Server) getRun(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
-	detail, err := s.svc.RunDetail(r.Context(), identity.UserID, r.PathValue("id"))
+func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
+	detail, err := s.svc.RunDetail(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
@@ -108,16 +67,16 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, identity *auth.I
 	})
 }
 
-func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
-	if err := s.svc.Cancel(r.Context(), identity.UserID, r.PathValue("id")); err != nil {
+func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.Cancel(r.Context(), r.PathValue("id")); err != nil {
 		s.writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": string(session.RunCanceled)})
 }
 
-func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
-	detail, err := s.svc.RunDetail(r.Context(), identity.UserID, r.PathValue("id"))
+func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
+	detail, err := s.svc.RunDetail(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
@@ -125,7 +84,7 @@ func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request, identity 
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": approvalViews(detail)})
 }
 
-func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
+func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Decision string `json:"decision"`
 	}
@@ -142,7 +101,7 @@ func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request, identity
 		return
 	}
 
-	if err := s.svc.Decide(r.Context(), identity.UserID, r.PathValue("id"), approve); err != nil {
+	if err := s.svc.Decide(r.Context(), r.PathValue("id"), approve); err != nil {
 		s.writeServiceError(w, err)
 		return
 	}
