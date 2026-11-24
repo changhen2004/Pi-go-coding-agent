@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"gooncall-agent/internal/llm"
+	"Pigo-agent/internal/llm"
 )
 
 // TestBuildInputKeepsRecentWholeTurns 验证从最近向前选取完整轮次，不拆开一轮消息。

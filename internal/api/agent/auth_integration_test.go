@@ -14,15 +14,15 @@ import (
 
 	"github.com/google/uuid"
 
-	agentapi "gooncall-agent/internal/api/agent"
-	"gooncall-agent/internal/auth"
-	kmodel "gooncall-agent/internal/knowledge/model"
-	"gooncall-agent/internal/knowledge/retriever"
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/session"
-	"gooncall-agent/internal/store"
-	"gooncall-agent/internal/tools"
-	"gooncall-agent/internal/tools/ops"
+	agentapi "Pigo-agent/internal/api/agent"
+	"Pigo-agent/internal/auth"
+	kmodel "Pigo-agent/internal/knowledge/model"
+	"Pigo-agent/internal/knowledge/retriever"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/session"
+	"Pigo-agent/internal/store"
+	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/tools/ops"
 )
 
 type staticProvider struct{}

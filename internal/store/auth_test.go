@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"gooncall-agent/internal/auth"
-	"gooncall-agent/internal/session"
+	"Pigo-agent/internal/auth"
+	"Pigo-agent/internal/session"
 )
 
 func openTestDB(t *testing.T) *DB {

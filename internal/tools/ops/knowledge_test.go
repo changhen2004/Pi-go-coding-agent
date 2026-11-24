@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	kmodel "gooncall-agent/internal/knowledge/model"
-	"gooncall-agent/internal/knowledge/retriever"
+	kmodel "Pigo-agent/internal/knowledge/model"
+	"Pigo-agent/internal/knowledge/retriever"
 )
 
 type stubRetriever struct {

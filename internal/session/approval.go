@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"gooncall-agent/internal/agent/core"
+	"Pigo-agent/internal/agent/core"
 )
 
 // approvalWaiter 把审批决定从 HTTP 入口转交给正在等待的运行。

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"gooncall-agent/internal/knowledge/retriever"
-	"gooncall-agent/internal/tools"
+	"Pigo-agent/internal/knowledge/retriever"
+	"Pigo-agent/internal/tools"
 )
 
 // RetrieverProvider 延迟构建检索器；外部向量库不可达时不影响服务启动。

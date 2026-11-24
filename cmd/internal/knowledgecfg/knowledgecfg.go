@@ -4,8 +4,8 @@ package knowledgecfg
 import (
 	"time"
 
-	"gooncall-agent/configs"
-	"gooncall-agent/internal/knowledge/rag"
+	"Pigo-agent/configs"
+	"Pigo-agent/internal/knowledge/rag"
 )
 
 // From 返回知识库装配配置。

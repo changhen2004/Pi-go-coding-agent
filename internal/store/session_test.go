@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/session"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/session"
 )
 
 // TestSessionStoreLifecycle 覆盖单活动运行约束、历史筛选、审批执行权与重启中断。

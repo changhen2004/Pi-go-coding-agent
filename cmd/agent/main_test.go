@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"gooncall-agent/configs"
+	"Pigo-agent/configs"
 )
 
 // TestBuildRegistryExplicitEnablement 验证业务工具与示例工具都需显式启用。

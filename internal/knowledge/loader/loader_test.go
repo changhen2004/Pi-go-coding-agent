@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gooncall-agent/internal/knowledge/splitter"
+	"Pigo-agent/internal/knowledge/splitter"
 )
 
 func writeFile(t *testing.T, dir, rel, content string) {

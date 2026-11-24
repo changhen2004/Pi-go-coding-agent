@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/tools"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/tools"
 )
 
 type fakeStream struct {

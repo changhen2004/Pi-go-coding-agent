@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"gooncall-agent/internal/auth"
-	"gooncall-agent/internal/session"
+	"Pigo-agent/internal/auth"
+	"Pigo-agent/internal/session"
 )
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {

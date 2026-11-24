@@ -8,9 +8,9 @@ import (
 	"os"
 	"time"
 
-	"gooncall-agent/cmd/internal/knowledgecfg"
-	"gooncall-agent/configs"
-	"gooncall-agent/internal/knowledge/rag"
+	"Pigo-agent/cmd/internal/knowledgecfg"
+	"Pigo-agent/configs"
+	"Pigo-agent/internal/knowledge/rag"
 )
 
 func main() {

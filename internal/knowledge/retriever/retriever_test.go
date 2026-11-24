@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	kmodel "gooncall-agent/internal/knowledge/model"
-	"gooncall-agent/internal/knowledge/vectorstore"
+	kmodel "Pigo-agent/internal/knowledge/model"
+	"Pigo-agent/internal/knowledge/vectorstore"
 )
 
 type stubEmbedder struct {

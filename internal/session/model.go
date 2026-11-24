@@ -4,7 +4,7 @@ package session
 import (
 	"time"
 
-	"gooncall-agent/internal/llm"
+	"Pigo-agent/internal/llm"
 )
 
 // 会话归属类型：user 为新账号的稳定用户 ID，legacy 为旧固定 Token 操作者。

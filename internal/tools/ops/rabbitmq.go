@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"gooncall-agent/internal/tools"
-	"gooncall-agent/internal/tools/rabbitmq"
+	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/tools/rabbitmq"
 )
 
 // RabbitMQOptions 是只读队列查询工具配置。

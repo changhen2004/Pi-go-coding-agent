@@ -12,9 +12,9 @@ import (
 	"strings"
 	"unicode"
 
-	"gooncall-agent/internal/knowledge/embedding"
-	kmodel "gooncall-agent/internal/knowledge/model"
-	"gooncall-agent/internal/knowledge/vectorstore"
+	"Pigo-agent/internal/knowledge/embedding"
+	kmodel "Pigo-agent/internal/knowledge/model"
+	"Pigo-agent/internal/knowledge/vectorstore"
 )
 
 // Result 是单条检索结果。

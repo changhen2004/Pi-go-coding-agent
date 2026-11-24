@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"gooncall-agent/internal/tools"
+	"Pigo-agent/internal/tools"
 )
 
 // maxReadBytes 限制示例文件读取大小，避免把超大内容塞进模型上下文。

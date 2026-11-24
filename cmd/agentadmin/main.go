@@ -18,9 +18,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/term"
 
-	"gooncall-agent/configs"
-	"gooncall-agent/internal/auth"
-	"gooncall-agent/internal/store"
+	"Pigo-agent/configs"
+	"Pigo-agent/internal/auth"
+	"Pigo-agent/internal/store"
 )
 
 func main() {

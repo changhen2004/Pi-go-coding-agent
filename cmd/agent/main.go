@@ -15,17 +15,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"gooncall-agent/cmd/internal/knowledgecfg"
-	"gooncall-agent/configs"
-	agentapi "gooncall-agent/internal/api/agent"
-	"gooncall-agent/internal/auth"
-	"gooncall-agent/internal/knowledge/rag"
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/session"
-	"gooncall-agent/internal/store"
-	"gooncall-agent/internal/tools"
-	"gooncall-agent/internal/tools/demo"
-	"gooncall-agent/internal/tools/ops"
+	"Pigo-agent/cmd/internal/knowledgecfg"
+	"Pigo-agent/configs"
+	agentapi "Pigo-agent/internal/api/agent"
+	"Pigo-agent/internal/auth"
+	"Pigo-agent/internal/knowledge/rag"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/session"
+	"Pigo-agent/internal/store"
+	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/tools/demo"
+	"Pigo-agent/internal/tools/ops"
 )
 
 func main() {

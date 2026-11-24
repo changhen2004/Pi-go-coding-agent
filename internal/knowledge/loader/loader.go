@@ -11,8 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	kmodel "gooncall-agent/internal/knowledge/model"
-	"gooncall-agent/internal/knowledge/splitter"
+	kmodel "Pigo-agent/internal/knowledge/model"
+	"Pigo-agent/internal/knowledge/splitter"
 )
 
 // Loader 加载知识文档。

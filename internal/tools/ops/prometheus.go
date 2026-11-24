@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"gooncall-agent/internal/tools"
-	"gooncall-agent/internal/tools/prometheus"
+	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/tools/prometheus"
 )
 
 const (

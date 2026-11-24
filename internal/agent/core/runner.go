@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/tools"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/tools"
 )
 
 // Status 是一次运行的最终状态。

@@ -14,13 +14,13 @@ import (
 	"sync"
 	"time"
 
-	"gooncall-agent/internal/knowledge/embedding"
-	"gooncall-agent/internal/knowledge/loader"
-	kmodel "gooncall-agent/internal/knowledge/model"
-	"gooncall-agent/internal/knowledge/reranker"
-	"gooncall-agent/internal/knowledge/retriever"
-	"gooncall-agent/internal/knowledge/splitter"
-	"gooncall-agent/internal/knowledge/vectorstore"
+	"Pigo-agent/internal/knowledge/embedding"
+	"Pigo-agent/internal/knowledge/loader"
+	kmodel "Pigo-agent/internal/knowledge/model"
+	"Pigo-agent/internal/knowledge/reranker"
+	"Pigo-agent/internal/knowledge/retriever"
+	"Pigo-agent/internal/knowledge/splitter"
+	"Pigo-agent/internal/knowledge/vectorstore"
 )
 
 // EmbeddingConfig 是向量模型配置。

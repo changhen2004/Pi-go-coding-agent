@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"strings"
 
-	"gooncall-agent/internal/auth"
-	"gooncall-agent/internal/session"
+	"Pigo-agent/internal/auth"
+	"Pigo-agent/internal/session"
 )
 
 // Server 持有会话服务与认证服务。

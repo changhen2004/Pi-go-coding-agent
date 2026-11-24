@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/session"
-	"gooncall-agent/internal/store"
-	"gooncall-agent/internal/tools"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/session"
+	"Pigo-agent/internal/store"
+	"Pigo-agent/internal/tools"
 )
 
 type blockingProvider struct{}

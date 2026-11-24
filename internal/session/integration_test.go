@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/session"
-	"gooncall-agent/internal/store"
-	"gooncall-agent/internal/tools"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/session"
+	"Pigo-agent/internal/store"
+	"Pigo-agent/internal/tools"
 )
 
 // fakeProvider 按顺序返回预设响应，用于验证核心与会话存储的集成。

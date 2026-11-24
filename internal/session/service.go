@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"gooncall-agent/internal/agent/core"
-	"gooncall-agent/internal/llm"
-	"gooncall-agent/internal/tools"
+	"Pigo-agent/internal/agent/core"
+	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/tools"
 )
 
 // Model 是一个可被调用方显式选择的模型连接。

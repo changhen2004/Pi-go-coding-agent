@@ -1,4 +1,4 @@
-module gooncall-agent
+module Pigo-agent
 
 go 1.25.0
 
