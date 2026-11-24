@@ -36,6 +36,7 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
+	defer builder.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 

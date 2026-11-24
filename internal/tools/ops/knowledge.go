@@ -11,7 +11,7 @@ import (
 	"Pigo-agent/internal/tools"
 )
 
-// RetrieverProvider 延迟构建检索器；外部向量库不可达时不影响服务启动。
+// RetrieverProvider 在首次查询时装配检索器。
 type RetrieverProvider func(ctx context.Context) (retriever.Retriever, error)
 
 // KnowledgeOptions 是 Runbook 检索工具配置。
@@ -25,7 +25,7 @@ type KnowledgeOptions struct {
 	Timeout         time.Duration
 }
 
-// NewKnowledgeTool 构造知识检索工具。工具只接收查询条件，服务地址由服务端配置。
+// NewKnowledgeTool 构造知识检索工具。工具只接收查询条件，外部服务地址来自本地配置。
 func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 	if opts.TopK <= 0 {
 		opts.TopK = 8
@@ -53,7 +53,7 @@ func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 			"type":"object",
 			"properties":{
 				"query":{"type":"string","description":"检索问题或关键词"},
-				"top_k":{"type":"integer","description":"返回条数，服务端会限制上限"}
+				"top_k":{"type":"integer","description":"返回条数，最多 10 条"}
 			},
 			"required":["query"]
 		}`),
@@ -70,7 +70,7 @@ func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 				return "", errors.New("query 不能为空")
 			}
 			if len([]rune(input.Query)) > opts.MaxQueryChars {
-				return "", errors.New("query 超过服务端长度上限")
+				return "", errors.New("query 超过长度上限")
 			}
 
 			topK := input.TopK
@@ -90,7 +90,7 @@ func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 			}
 			results, err := retrieval.Retrieve(callCtx, input.Query, topK)
 			if err != nil {
-				return "", errors.New("知识检索失败")
+				return "", errors.New("知识检索失败，请检查知识服务和已导入的索引")
 			}
 
 			total := len(results)
@@ -132,7 +132,7 @@ func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 				response.Results = []knowledgeHit{}
 			}
 			if truncated {
-				response.Notice = "结果已按服务端限制截断"
+				response.Notice = "检索结果已截断"
 			}
 
 			for {
@@ -145,7 +145,7 @@ func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 				}
 				response.Results = response.Results[:len(response.Results)/2]
 				response.Truncated = true
-				response.Notice = "结果已按服务端限制截断"
+				response.Notice = "检索结果已截断"
 			}
 		},
 	}

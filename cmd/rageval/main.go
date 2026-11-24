@@ -47,6 +47,7 @@ func run(configPath, qrelsPath string) error {
 	if err != nil {
 		return err
 	}
+	defer builder.Close()
 	if _, err := builder.Import(ctx); err != nil {
 		return fmt.Errorf("构建知识库: %w", err)
 	}

@@ -24,6 +24,9 @@ func NewQdrant(host string, port int, collection string, dim uint64) (*Qdrant, e
 	return &Qdrant{client: client, collection: collection, dim: dim}, nil
 }
 
+// Close 关闭 Qdrant 客户端连接。
+func (q *Qdrant) Close() error { return q.client.Close() }
+
 // EnsureCollection 确保集合存在（不存在则创建，余弦距离）。
 func (q *Qdrant) EnsureCollection(ctx context.Context) error {
 	exists, err := q.client.CollectionExists(ctx, q.collection)

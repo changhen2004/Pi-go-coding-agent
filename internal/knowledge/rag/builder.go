@@ -1,7 +1,6 @@
 // Package rag 装配 Runbook 知识库的加载、索引与混合检索。
 //
-// 服务启动只校验配置；真正的 Qdrant/Embedding 连接在首次检索或导入时建立，
-// 因此外部知识服务暂不可达不会阻止 Agent 登录和其他工具使用。
+// 检索使用已有索引。只有显式导入才创建集合或写入向量。
 package rag
 
 import (
@@ -57,7 +56,8 @@ type Builder struct {
 	cfg Config
 
 	mu        sync.Mutex
-	retriever retriever.Retriever
+	retriever *retriever.Hybrid
+	store     *vectorstore.Qdrant
 	chunks    int
 }
 
@@ -95,16 +95,10 @@ func (b *Builder) Get(ctx context.Context) (retriever.Retriever, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.retriever != nil {
-		return b.retriever, nil
-	}
-	retrieval, chunks, err := b.build(ctx)
-	if err != nil {
+	if err := b.prepare(ctx); err != nil {
 		return nil, err
 	}
-	b.retriever = retrieval
-	b.chunks = len(chunks)
-	return retrieval, nil
+	return b.retriever, nil
 }
 
 // Import 构建并索引知识库，返回索引的 Runbook 片段数。
@@ -112,41 +106,41 @@ func (b *Builder) Import(ctx context.Context) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.retriever != nil {
-		return b.chunks, nil
-	}
-	retrieval, chunks, err := b.build(ctx)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(ctx, b.cfg.BuildTimeout)
+	defer cancel()
+	if err := b.prepare(ctx); err != nil {
 		return 0, err
 	}
-	b.retriever = retrieval
-	b.chunks = len(chunks)
+	if err := b.store.EnsureCollection(ctx); err != nil {
+		return 0, fmt.Errorf("准备 Qdrant 集合: %w", err)
+	}
+	if err := b.retriever.Index(ctx); err != nil {
+		return 0, fmt.Errorf("索引知识库: %w", err)
+	}
 	return b.chunks, nil
 }
 
-// TopK 返回配置的默认检索条数。
-func (b *Builder) TopK() int { return b.cfg.TopK }
-
-func (b *Builder) build(ctx context.Context) (retriever.Retriever, []*kmodel.Chunk, error) {
-	buildCtx, cancel := context.WithTimeout(ctx, b.cfg.BuildTimeout)
-	defer cancel()
-
-	host, port, err := qdrantAddress(b.cfg.QdrantURL)
-	if err != nil {
-		return nil, nil, err
+// Close 释放已建立的向量库连接。
+func (b *Builder) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.store == nil {
+		return nil
 	}
-	store, err := vectorstore.NewQdrant(host, port, b.cfg.Collection, b.cfg.Dim)
-	if err != nil {
-		return nil, nil, fmt.Errorf("创建 Qdrant 客户端: %w", err)
-	}
-	if err := store.EnsureCollection(buildCtx); err != nil {
-		return nil, nil, fmt.Errorf("连接 Qdrant: %w", err)
+	err := b.store.Close()
+	b.retriever, b.store = nil, nil
+	return err
+}
+
+func (b *Builder) prepare(ctx context.Context) error {
+	if b.retriever != nil {
+		return nil
 	}
 
 	load := loader.New(b.cfg.DocsDir, splitter.New(1000))
-	all, err := load.Load(buildCtx)
+	all, err := load.Load(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("加载知识文档: %w", err)
+		return fmt.Errorf("加载知识文档: %w", err)
 	}
 	runbooks := make([]*kmodel.Chunk, 0, len(all))
 	for _, chunk := range all {
@@ -155,23 +149,32 @@ func (b *Builder) build(ctx context.Context) (retriever.Retriever, []*kmodel.Chu
 		}
 	}
 	if len(runbooks) == 0 {
-		return nil, nil, fmt.Errorf("%s 下没有 Runbook 文档", b.cfg.DocsDir)
+		return fmt.Errorf("%s 下没有 Runbook 文档", b.cfg.DocsDir)
 	}
 
+	var candidate retriever.Reranker
+	if b.cfg.Reranker.Enabled {
+		candidate, err = newReranker(b.cfg.Reranker)
+		if err != nil {
+			return err
+		}
+	}
+	host, port, err := qdrantAddress(b.cfg.QdrantURL)
+	if err != nil {
+		return err
+	}
+	store, err := vectorstore.NewQdrant(host, port, b.cfg.Collection, b.cfg.Dim)
+	if err != nil {
+		return fmt.Errorf("创建 Qdrant 客户端: %w", err)
+	}
 	embedder := embedding.NewOpenAIEmbedder(
 		b.cfg.Embedding.BaseURL, b.cfg.Embedding.APIKey, b.cfg.Embedding.Model)
 	hybrid := retriever.NewHybrid(runbooks, embedder, store, b.cfg.CandidateK)
-	if b.cfg.Reranker.Enabled {
-		candidate, err := newReranker(b.cfg.Reranker)
-		if err != nil {
-			return nil, nil, err
-		}
+	if candidate != nil {
 		hybrid.WithReranker(candidate, b.cfg.CandidateK)
 	}
-	if err := hybrid.Index(buildCtx); err != nil {
-		return nil, nil, fmt.Errorf("索引知识库: %w", err)
-	}
-	return hybrid, runbooks, nil
+	b.retriever, b.store, b.chunks = hybrid, store, len(runbooks)
+	return nil
 }
 
 func newReranker(cfg RerankerConfig) (retriever.Reranker, error) {
