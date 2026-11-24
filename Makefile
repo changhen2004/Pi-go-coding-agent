@@ -1,6 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
+BINARY_AGENT := bin/pi-agent
 BINARY_HTTP := bin/agent-http
 BINARY_KNOWLEDGE := bin/knowledgeimport
 BINARY_RAGEVAL := bin/rageval
@@ -10,8 +11,9 @@ BINARY_RAGEVAL := bin/rageval
 help: ## 显示帮助
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
-build: ## 构建本机 HTTP、知识导入与评测命令
+build: ## 构建 CLI、本机 HTTP、知识导入与评测命令
 	@mkdir -p bin
+	go build -buildvcs=false -o $(BINARY_AGENT) ./cmd/pi-agent
 	go build -buildvcs=false -o $(BINARY_HTTP) ./cmd/agent
 	go build -buildvcs=false -o $(BINARY_KNOWLEDGE) ./cmd/knowledgeimport
 	go build -buildvcs=false -o $(BINARY_RAGEVAL) ./cmd/rageval
@@ -29,7 +31,7 @@ test: ## 运行全部测试
 	go test ./... -count=1
 
 test-race: ## 运行关键并发测试
-	go test -race ./internal/agent/core ./internal/api/agent ./internal/llm ./internal/session ./internal/store ./internal/tools/... -count=1
+	go test -race ./cmd/pi-agent ./internal/agent/core ./internal/api/agent ./internal/llm ./internal/session ./internal/store ./internal/tools/... -count=1
 
 vet: ## go vet
 	go vet ./...
