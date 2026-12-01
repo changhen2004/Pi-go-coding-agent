@@ -11,9 +11,29 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"Pigo-agent/internal/llm"
 )
+
+// wire 请求结构：模型端点收到的是 OpenAI 兼容协议，不是核心 JSON。
+type wireModelRequest struct {
+	Model    string `json:"model"`
+	Stream   bool   `json:"stream"`
+	Tools    []wireTool
+	Messages []wireMessage
+}
+
+type wireTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name string `json:"name"`
+	} `json:"function"`
+}
+
+type wireMessage struct {
+	Role       string `json:"role"`
+	Content    string `json:"content"`
+	ToolCallID string `json:"tool_call_id"`
+	Name       string `json:"name"`
+}
 
 func TestRunReadsWorkspaceThroughModel(t *testing.T) {
 	root := t.TempDir()
@@ -24,12 +44,7 @@ func TestRunReadsWorkspaceThroughModel(t *testing.T) {
 		if r.URL.Path != "/v1/chat/completions" {
 			t.Errorf("请求路径 = %s", r.URL.Path)
 		}
-		var request struct {
-			Model    string
-			Stream   bool
-			Tools    []llm.Tool
-			Messages []llm.Message
-		}
+		var request wireModelRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -42,9 +57,9 @@ func TestRunReadsWorkspaceThroughModel(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		last := request.Messages[len(request.Messages)-1]
 		switch last.Role {
-		case llm.RoleUser:
+		case "user":
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"main.go\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n")
-		case llm.RoleTool:
+		case "tool":
 			if last.ToolCallID != "read-1" || !strings.Contains(last.Content, "1: package main\n") {
 				t.Errorf("模型收到错误的工具结果: %+v", last)
 			}

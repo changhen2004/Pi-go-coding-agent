@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"Pigo-agent/internal/llm"
 )
 
 func TestCLIResumesReadOnlyOpsSession(t *testing.T) {
@@ -32,10 +30,7 @@ func TestCLIResumesReadOnlyOpsSession(t *testing.T) {
 			return
 		}
 
-		var req struct {
-			Tools    []llm.Tool
-			Messages []llm.Message
-		}
+		var req wireModelRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) < 2 {
 			t.Errorf("模型请求无效: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -46,22 +41,22 @@ func TestCLIResumesReadOnlyOpsSession(t *testing.T) {
 		}
 		messages := req.Messages
 		last := messages[len(messages)-1]
-		if last.Role == llm.RoleUser && last.Content == "失败" {
+		if last.Role == "user" && last.Content == "失败" {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		switch {
-		case last.Role == llm.RoleUser && last.Content == "首次查询":
+		case last.Role == "user" && last.Content == "首次查询":
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"metrics","type":"function","function":{"name":"prometheus_query","arguments":"{\"query\":\"up\"}"}},{"index":1,"id":"queue","type":"function","function":{"name":"rabbitmq_queue_status","arguments":"{\"queue\":\"orders\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n")
-		case last.Role == llm.RoleTool:
+		case last.Role == "tool":
 			if len(messages) < 5 || messages[len(messages)-2].ToolCallID != "metrics" ||
 				!strings.Contains(messages[len(messages)-2].Content, `"job":"demo"`) ||
 				last.ToolCallID != "queue" || !strings.Contains(last.Content, `"messages":7`) {
 				t.Errorf("运维结果回填无效: %+v", messages)
 			}
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"查询完成"},"finish_reason":"stop"}]}`+"\n\n")
-		case last.Role == llm.RoleUser && last.Content == "续接查询":
+		case last.Role == "user" && last.Content == "续接查询":
 			if len(messages) != 7 || messages[1].Content != "首次查询" || messages[3].ToolCallID != "metrics" ||
 				messages[4].ToolCallID != "queue" || messages[5].Content != "查询完成" {
 				t.Errorf("历史未按完整轮次恢复: %+v", messages)

@@ -3,7 +3,16 @@ package session
 import (
 	"time"
 
-	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/agentcore"
+)
+
+// Role 是持久化消息的角色。外部 JSON 与旧数据库继续使用 user/assistant/tool。
+type Role string
+
+const (
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
 )
 
 // Conversation 是本地 HTTP 会话。
@@ -62,29 +71,77 @@ const (
 	MessageDraft    MessageStatus = "draft"
 )
 
-// Message 是持久化的会话消息。
-type Message struct {
-	ID             int64          `json:"id"`
-	ConversationID string         `json:"conversation_id"`
-	RunID          string         `json:"run_id"`
-	Seq            int            `json:"seq"`
-	Role           llm.Role       `json:"role"`
-	Content        string         `json:"content"`
-	ToolCalls      []llm.ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID     string         `json:"tool_call_id,omitempty"`
-	Name           string         `json:"name,omitempty"`
-	Status         MessageStatus  `json:"status"`
-	CreatedAt      time.Time      `json:"created_at"`
+// FunctionCall 是公共 JSON 与旧数据库中的工具调用参数。
+type FunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }
 
-// LLM 转换为模型消息。
-func (m Message) LLM() llm.Message {
-	return llm.Message{
-		Role:       m.Role,
-		Content:    m.Content,
-		ToolCalls:  m.ToolCalls,
-		ToolCallID: m.ToolCallID,
-		Name:       m.Name,
+// ToolCall 是公共 JSON 与旧数据库中的工具调用形态；领域转换见 Core。
+type ToolCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function FunctionCall `json:"function"`
+}
+
+// fromCoreToolCalls 把领域工具调用转换为边界形态。
+func fromCoreToolCalls(calls []agentcore.ToolCall) []ToolCall {
+	out := make([]ToolCall, 0, len(calls))
+	for _, call := range calls {
+		out = append(out, ToolCall{
+			ID: call.ID, Type: "function",
+			Function: FunctionCall{Name: call.Name, Arguments: call.Arguments},
+		})
+	}
+	return out
+}
+
+// Message 是持久化的会话消息。
+//
+// IsError 与 ToolStatus 供内部把 HTTP 历史还原为领域消息，不进入公共 JSON。
+type Message struct {
+	ID             int64         `json:"id"`
+	ConversationID string        `json:"conversation_id"`
+	RunID          string        `json:"run_id"`
+	Seq            int           `json:"seq"`
+	Role           Role          `json:"role"`
+	Content        string        `json:"content"`
+	ToolCalls      []ToolCall    `json:"tool_calls,omitempty"`
+	ToolCallID     string        `json:"tool_call_id,omitempty"`
+	Name           string        `json:"name,omitempty"`
+	Status         MessageStatus `json:"status"`
+	IsError        bool          `json:"-"`
+	ToolStatus     string        `json:"-"`
+	CreatedAt      time.Time     `json:"created_at"`
+}
+
+// Core 转换为模型消息。
+func (m Message) Core() agentcore.Message {
+	switch m.Role {
+	case RoleUser:
+		return agentcore.UserMessage{Text: m.Content}
+	case RoleAssistant:
+		var content []agentcore.Block
+		if m.Content != "" {
+			content = append(content, agentcore.Text{Text: m.Content})
+		}
+		for _, call := range m.ToolCalls {
+			content = append(content, agentcore.ToolCall{
+				ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments,
+			})
+		}
+		stop := agentcore.StopEnd
+		if len(m.ToolCalls) > 0 {
+			stop = agentcore.StopToolCalls
+		}
+		return agentcore.AssistantMessage{Content: content, StopReason: stop}
+	case RoleTool:
+		return agentcore.ToolResultMessage{
+			CallID: m.ToolCallID, Name: m.Name, Text: m.Content,
+			IsError: m.IsError, Status: agentcore.ToolStatus(m.ToolStatus),
+		}
+	default:
+		return agentcore.UserMessage{Text: m.Content}
 	}
 }
 

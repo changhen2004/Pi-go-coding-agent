@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/agentcore"
 )
 
 func TestCommandResults(t *testing.T) {
@@ -40,7 +40,7 @@ func TestCommandTimeoutStopsChildren(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
 	_, err := CommandTool(dir).Run(context.Background(), json.RawMessage(`{"program":"sh","args":["-c","(sleep 2; echo escaped > marker) & wait"],"timeout_seconds":1}`))
-	if !tools.IsUnknown(err) || time.Since(start) > 3*time.Second {
+	if !agentcore.IsUnknown(err) || time.Since(start) > 3*time.Second {
 		t.Fatalf("取消结果 %v elapsed=%s", err, time.Since(start))
 	}
 	time.Sleep(1500 * time.Millisecond)

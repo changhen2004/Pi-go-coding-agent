@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/agentcore"
 )
 
 const (
@@ -26,48 +26,56 @@ const (
 )
 
 // ReadOnlyTools 在调用方持有的根目录上提供只读工具。
-func ReadOnlyTools(root *os.Root) []tools.Tool {
-	return []tools.Tool{
+func ReadOnlyTools(root *os.Root) []agentcore.Tool {
+	return []agentcore.Tool{
 		{
-			Name:        "list_directory",
-			Description: "列出工作区目录的直接子项，根目录使用点号，目录名以 / 结尾。",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
-			Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+			Definition: agentcore.ToolDefinition{
+				Name:        "list_directory",
+				Description: "列出工作区目录的直接子项，根目录使用点号，目录名以 / 结尾。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+			},
+			Prepare: func(args json.RawMessage) (agentcore.ExecuteFunc, error) {
 				var input struct {
 					Path string `json:"path"`
 				}
 				if err := decodeArgs(args, &input); err != nil {
-					return "", err
+					return nil, err
 				}
-				if err := ctx.Err(); err != nil {
-					return "", err
-				}
-				return listDirectory(root, input.Path)
+				return func(ctx context.Context) (string, error) {
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
+					return listDirectory(root, input.Path)
+				}, nil
 			},
 		},
 		{
-			Name:        "read_file",
-			Description: "带行号读取工作区内的 UTF-8 文本。start_line 默认从第 1 行开始，按结果中的下一页行号继续。",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
-			Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+			Definition: agentcore.ToolDefinition{
+				Name:        "read_file",
+				Description: "带行号读取工作区内的 UTF-8 文本。start_line 默认从第 1 行开始，按结果中的下一页行号继续。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
+			},
+			Prepare: func(args json.RawMessage) (agentcore.ExecuteFunc, error) {
 				input := struct {
 					Path      string `json:"path"`
 					StartLine *int   `json:"start_line"`
 				}{}
 				if err := decodeArgs(args, &input); err != nil {
-					return "", err
+					return nil, err
 				}
 				startLine := 1
 				if input.StartLine != nil {
 					startLine = *input.StartLine
 				}
 				if startLine < 1 {
-					return "", errors.New("start_line 必须大于等于 1")
+					return nil, errors.New("start_line 必须大于等于 1")
 				}
-				if err := ctx.Err(); err != nil {
-					return "", err
-				}
-				return readFile(root, input.Path, startLine)
+				return func(ctx context.Context) (string, error) {
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
+					return readFile(root, input.Path, startLine)
+				}, nil
 			},
 		},
 		searchTool(root),
@@ -75,6 +83,9 @@ func ReadOnlyTools(root *os.Root) []tools.Tool {
 }
 
 func decodeArgs(args json.RawMessage, dest any) error {
+	if !agentcore.IsJSONObject(args) {
+		return errors.New("工具参数必须是 JSON 对象")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dest); err != nil {

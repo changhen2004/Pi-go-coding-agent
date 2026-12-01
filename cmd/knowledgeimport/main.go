@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
-	"Pigo-agent/cmd/internal/knowledgecfg"
 	"Pigo-agent/configs"
+	"Pigo-agent/internal/app"
 	"Pigo-agent/internal/knowledge/rag"
 )
 
@@ -32,7 +32,7 @@ func run(configPath string) error {
 		return err
 	}
 
-	builder, err := rag.New(knowledgecfg.From(cfg))
+	builder, err := rag.New(app.KnowledgeConfig(cfg))
 	if err != nil {
 		return err
 	}

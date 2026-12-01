@@ -15,8 +15,6 @@ import (
 
 	qc "github.com/qdrant/go-client/qdrant"
 	"google.golang.org/grpc"
-
-	"Pigo-agent/internal/llm"
 )
 
 type readOnlyQdrant struct {
@@ -61,10 +59,7 @@ func TestRunRetrievesKnowledgeWithoutIndexing(t *testing.T) {
 			fmt.Fprint(w, `{"data":[{"embedding":[1,0,0],"index":0}]}`)
 			return
 		}
-		var req struct {
-			Tools    []llm.Tool
-			Messages []llm.Message
-		}
+		var req wireModelRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) == 0 {
 			t.Errorf("模型请求无效: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -76,9 +71,9 @@ func TestRunRetrievesKnowledgeWithoutIndexing(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		last := req.Messages[len(req.Messages)-1]
 		switch last.Role {
-		case llm.RoleUser:
+		case "user":
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"rag-1","type":"function","function":{"name":"knowledge_search","arguments":"{\"query\":\"queue\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n")
-		case llm.RoleTool:
+		case "tool":
 			if last.ToolCallID != "rag-1" || !strings.Contains(last.Content, `"doc_id":"backlog"`) {
 				t.Errorf("检索结果未回填: %+v", last)
 			}

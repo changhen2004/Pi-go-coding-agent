@@ -11,14 +11,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"Pigo-agent/internal/agent/core"
-	"Pigo-agent/internal/llm"
-	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/agentcore"
+	"Pigo-agent/internal/runtime"
 )
 
 // Model 是一个可被调用方显式选择的模型连接。
 type Model struct {
-	Provider        llm.Provider
+	Provider        agentcore.StreamFunc
 	ContextWindow   int
 	MaxOutputTokens int
 }
@@ -31,7 +30,7 @@ type Options struct {
 	RunBudget        time.Duration
 	ApprovalTTL      time.Duration
 	SystemPrompt     string
-	Registry         *tools.Registry
+	Tools            *runtime.ToolSet
 	ProcessID        string
 	Logger           *slog.Logger
 	SubscriberBuffer int
@@ -80,8 +79,8 @@ func New(store RunStore, opts Options) (*Service, error) {
 	if _, ok := opts.Models[opts.DefaultModel]; !ok {
 		return nil, fmt.Errorf("默认模型连接 %q 不存在", opts.DefaultModel)
 	}
-	if opts.Registry == nil {
-		return nil, errors.New("工具注册表不能为空")
+	if opts.Tools == nil {
+		return nil, errors.New("工具索引不能为空")
 	}
 
 	if opts.MaxRounds <= 0 {
@@ -177,7 +176,7 @@ func (s *Service) Submit(ctx context.Context, conversationID, content, modelName
 	userMessage := Message{
 		ConversationID: conversationID,
 		RunID:          run.ID,
-		Role:           llm.RoleUser,
+		Role:           RoleUser,
 		Content:        content,
 		Status:         MessageComplete,
 		CreatedAt:      now,
@@ -214,11 +213,13 @@ func (s *Service) RunDetail(ctx context.Context, runID string) (*RunDetail, erro
 	if err != nil {
 		return nil, err
 	}
-	executions, err := s.store.ToolExecutions(ctx, runID)
+	// 先读审批再读执行记录：审批与对应执行在同一事务中创建，
+	// 这样快照不会出现“有审批但查不到执行参数”的中间态。
+	approvals, err := s.store.PendingApprovals(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
-	approvals, err := s.store.PendingApprovals(ctx, runID)
+	executions, err := s.store.ToolExecutions(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -291,24 +292,33 @@ func (s *Service) execute(ctx context.Context, run Run, user string, model Model
 		return
 	}
 
+	turns, err := groupTurns(history)
+	if err != nil {
+		s.endRun(run.ID, RunFailed, "加载会话历史失败: "+err.Error())
+		return
+	}
+
 	hooks := newRunHooks(s, run)
-	runner := core.New(model.Provider, s.opts.Registry, hooks)
-	result, runErr := runner.Run(ctx, core.RunConfig{
-		SystemPrompt:    s.opts.SystemPrompt,
-		History:         groupTurns(history),
-		User:            user,
-		MaxRounds:       s.opts.MaxRounds,
-		MaxOutputTokens: model.MaxOutputTokens,
-		ContextWindow:   model.ContextWindow,
-		Budget:          s.opts.RunBudget,
-		OnText:          func(delta string) { s.emit(run.ID, Event{Type: "text_delta", Delta: delta}) },
+	result, runErr := runtime.Run(ctx, runtime.Config{
+		Input: agentcore.Input{
+			System:          s.opts.SystemPrompt,
+			History:         turns,
+			Messages:        []agentcore.Message{agentcore.UserMessage{Text: user}},
+			ContextWindow:   model.ContextWindow,
+			MaxOutputTokens: model.MaxOutputTokens,
+			Budget:          s.opts.RunBudget,
+		},
+		Stream:    model.Provider,
+		Tools:     s.opts.Tools,
+		Hooks:     hooks.hooks(),
+		Emit:      hooks.emit,
+		MaxRounds: s.opts.MaxRounds,
+		Budget:    s.opts.RunBudget,
 	})
 
 	status, reason := RunFailed, ""
-	if result != nil {
-		status = mapStatus(result.Status)
-		reason = result.Reason
-	}
+	status = mapStatus(result.Status)
+	reason = result.Reason
 	if runErr != nil && reason == "" {
 		reason = runErr.Error()
 	}
@@ -351,29 +361,55 @@ func (s *Service) persistContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), s.opts.PersistTimeout)
 }
 
-func groupTurns(messages []Message) []core.Turn {
-	turns := make([]core.Turn, 0, len(messages))
+// groupTurns 按运行分组，并校验工具调用与结果成对；异常历史定位到对应记录。
+func groupTurns(messages []Message) ([]agentcore.Turn, error) {
+	turns := make([]agentcore.Turn, 0, len(messages))
+	pending := make(map[string]int)
 	currentRun := ""
 	for _, message := range messages {
-		if message.RunID != currentRun {
-			turns = append(turns, core.Turn{})
+		if len(turns) == 0 || message.RunID != currentRun {
+			if len(pending) > 0 {
+				return nil, fmt.Errorf("运行 %s 的工具调用缺少结果", currentRun)
+			}
+			turns = append(turns, agentcore.Turn{})
 			currentRun = message.RunID
+			pending = make(map[string]int)
+		}
+		switch message.Role {
+		case RoleAssistant:
+			if len(pending) > 0 {
+				return nil, fmt.Errorf("运行 %s 消息 %d 前仍有工具调用缺少结果", currentRun, message.Seq)
+			}
+			for _, call := range message.ToolCalls {
+				pending[call.ID]++
+			}
+		case RoleTool:
+			if pending[message.ToolCallID] == 0 {
+				return nil, fmt.Errorf("运行 %s 消息 %d 的工具结果没有对应调用", currentRun, message.Seq)
+			}
+			pending[message.ToolCallID]--
+			if pending[message.ToolCallID] == 0 {
+				delete(pending, message.ToolCallID)
+			}
 		}
 		turn := &turns[len(turns)-1]
-		turn.Messages = append(turn.Messages, message.LLM())
+		turn.Messages = append(turn.Messages, message.Core())
 	}
-	return turns
+	if len(pending) > 0 {
+		return nil, fmt.Errorf("运行 %s 的工具调用缺少结果", currentRun)
+	}
+	return turns, nil
 }
 
-func mapStatus(status core.Status) RunStatus {
+func mapStatus(status agentcore.Status) RunStatus {
 	switch status {
-	case core.StatusCompleted:
+	case agentcore.StatusCompleted:
 		return RunCompleted
-	case core.StatusCanceled:
+	case agentcore.StatusCanceled:
 		return RunCanceled
-	case core.StatusTimeout:
+	case agentcore.StatusTimeout:
 		return RunTimeout
-	case core.StatusUnknown:
+	case agentcore.StatusUnknown:
 		return RunUnknown
 	default:
 		return RunFailed

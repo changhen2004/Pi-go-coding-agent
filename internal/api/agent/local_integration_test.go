@@ -12,15 +12,24 @@ import (
 	"testing"
 	"time"
 
-	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/agentcore"
+	"Pigo-agent/internal/provider/openai"
+	"Pigo-agent/internal/runtime"
 	"Pigo-agent/internal/session"
 	"Pigo-agent/internal/store"
-	"Pigo-agent/internal/tools"
 )
+
+type modelRequest struct {
+	Messages []struct {
+		Role       string `json:"role"`
+		Content    string `json:"content"`
+		ToolCallID string `json:"tool_call_id"`
+	} `json:"messages"`
+}
 
 func TestLocalConversationRunEventsAndApprovalWithoutToken(t *testing.T) {
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req llm.Request
+		var req modelRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) == 0 {
 			t.Errorf("模型请求无效: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -32,9 +41,9 @@ func TestLocalConversationRunEventsAndApprovalWithoutToken(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if last.Role == llm.RoleUser {
+		if last.Role == "user" {
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call1","type":"function","function":{"name":"approval_test","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n")
-		} else if last.Role == llm.RoleTool && last.Content == "执行成功" {
+		} else if last.Role == "tool" && last.Content == "执行成功" {
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}]}`+"\n\n")
 		} else {
 			t.Errorf("工具结果未回填: %+v", last)
@@ -48,18 +57,19 @@ func TestLocalConversationRunEventsAndApprovalWithoutToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	registry := tools.NewRegistry()
-	if err := registry.Register(tools.Tool{
-		Name:             "approval_test",
-		Description:      "验证审批后才执行",
+	toolSet, err := runtime.NewToolSet([]agentcore.Tool{{
+		Definition:       agentcore.ToolDefinition{Name: "approval_test", Description: "验证审批后才执行"},
 		RequiresApproval: true,
-		Run:              func(context.Context, json.RawMessage) (string, error) { return "执行成功", nil },
-	}); err != nil {
+		Prepare: func(json.RawMessage) (agentcore.ExecuteFunc, error) {
+			return func(context.Context) (string, error) { return "执行成功", nil }, nil
+		},
+	}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	svc, err := session.New(db, session.Options{
-		Models:   map[string]session.Model{"test": {Provider: llm.NewOpenAI(model.URL, "", "test")}},
-		Registry: registry,
+		Models: map[string]session.Model{"test": {Provider: openai.NewStream(model.URL, "", "test")}},
+		Tools:  toolSet,
 	})
 	if err != nil {
 		t.Fatal(err)

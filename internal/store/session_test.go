@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"Pigo-agent/internal/llm"
 	"Pigo-agent/internal/session"
 )
 
@@ -52,7 +51,7 @@ func TestSessionStoreLifecycle(t *testing.T) {
 		Status: session.RunRunning, ProcessID: "p1", CreatedAt: now, UpdatedAt: now,
 	}
 	user := session.Message{
-		ConversationID: "c1", RunID: "r1", Role: llm.RoleUser,
+		ConversationID: "c1", RunID: "r1", Role: session.RoleUser,
 		Content: "你好", Status: session.MessageComplete, CreatedAt: now,
 	}
 	if err := db.StartRun(ctx, run, user); err != nil {
@@ -62,7 +61,7 @@ func TestSessionStoreLifecycle(t *testing.T) {
 		ID: "r2", ConversationID: "c1", Model: "default",
 		Status: session.RunRunning, ProcessID: "p1", CreatedAt: now, UpdatedAt: now,
 	}
-	if err := db.StartRun(ctx, second, session.Message{ConversationID: "c1", RunID: "r2", Role: llm.RoleUser, Content: "并发"}); !errors.Is(err, session.ErrRunActive) {
+	if err := db.StartRun(ctx, second, session.Message{ConversationID: "c1", RunID: "r2", Role: session.RoleUser, Content: "并发"}); !errors.Is(err, session.ErrRunActive) {
 		t.Fatalf("并发运行错误 = %v", err)
 	}
 
@@ -85,7 +84,7 @@ func TestSessionStoreLifecycle(t *testing.T) {
 
 	// 未完成草稿不能进入模型上下文。
 	if err := db.AppendMessage(ctx, session.Message{
-		ConversationID: "c1", RunID: "r1", Role: llm.RoleAssistant,
+		ConversationID: "c1", RunID: "r1", Role: session.RoleAssistant,
 		Content: "半截草稿", Status: session.MessageDraft, CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
@@ -101,7 +100,7 @@ func TestSessionStoreLifecycle(t *testing.T) {
 		Status: session.RunRunning, ProcessID: "p1", CreatedAt: now, UpdatedAt: now,
 	}
 	user2 := session.Message{
-		ConversationID: "c1", RunID: "r2", Role: llm.RoleUser,
+		ConversationID: "c1", RunID: "r2", Role: session.RoleUser,
 		Content: "第二条", Status: session.MessageComplete, CreatedAt: now,
 	}
 	if err := db.StartRun(ctx, run2, user2); err != nil {

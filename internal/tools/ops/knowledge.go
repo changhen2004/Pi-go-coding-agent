@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"Pigo-agent/internal/agentcore"
 	"Pigo-agent/internal/knowledge/retriever"
-	"Pigo-agent/internal/tools"
 )
 
 // RetrieverProvider 在首次查询时装配检索器。
@@ -26,7 +26,7 @@ type KnowledgeOptions struct {
 }
 
 // NewKnowledgeTool 构造知识检索工具。工具只接收查询条件，外部服务地址来自本地配置。
-func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
+func NewKnowledgeTool(opts KnowledgeOptions) agentcore.Tool {
 	if opts.TopK <= 0 {
 		opts.TopK = 8
 	}
@@ -46,31 +46,36 @@ func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 		opts.Timeout = 30 * time.Second
 	}
 
-	return tools.Tool{
-		Name:        "knowledge_search",
-		Description: "检索 Runbook/运维知识库，返回相关片段与来源；仅按需调用，不要求每次提问都检索。",
-		Parameters: json.RawMessage(`{
-			"type":"object",
-			"properties":{
-				"query":{"type":"string","description":"检索问题或关键词"},
-				"top_k":{"type":"integer","description":"返回条数，最多 10 条"}
-			},
-			"required":["query"]
-		}`),
-		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+	return agentcore.Tool{
+		Definition: agentcore.ToolDefinition{
+			Name:        "knowledge_search",
+			Description: "检索 Runbook/运维知识库，返回相关片段与来源；仅按需调用，不要求每次提问都检索。",
+			Parameters: json.RawMessage(`{
+				"type":"object",
+				"properties":{
+					"query":{"type":"string","description":"检索问题或关键词"},
+					"top_k":{"type":"integer","description":"返回条数，最多 10 条"}
+				},
+				"required":["query"]
+			}`),
+		},
+		Prepare: func(args json.RawMessage) (agentcore.ExecuteFunc, error) {
+			if !agentcore.IsJSONObject(args) {
+				return nil, errors.New("参数不是有效的 JSON 对象")
+			}
 			var input struct {
 				Query string `json:"query"`
 				TopK  int    `json:"top_k"`
 			}
 			if err := json.Unmarshal(args, &input); err != nil {
-				return "", errors.New("参数不是有效的 JSON")
+				return nil, errors.New("参数不是有效的 JSON")
 			}
 			input.Query = strings.TrimSpace(input.Query)
 			if input.Query == "" {
-				return "", errors.New("query 不能为空")
+				return nil, errors.New("query 不能为空")
 			}
 			if len([]rune(input.Query)) > opts.MaxQueryChars {
-				return "", errors.New("query 超过长度上限")
+				return nil, errors.New("query 超过长度上限")
 			}
 
 			topK := input.TopK
@@ -81,72 +86,74 @@ func NewKnowledgeTool(opts KnowledgeOptions) tools.Tool {
 				topK = opts.MaxTopK
 			}
 
-			callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-			defer cancel()
+			return func(ctx context.Context) (string, error) {
+				callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+				defer cancel()
 
-			retrieval, err := opts.Provider(callCtx)
-			if err != nil || retrieval == nil {
-				return "", errors.New("知识检索服务不可用")
-			}
-			results, err := retrieval.Retrieve(callCtx, input.Query, topK)
-			if err != nil {
-				return "", errors.New("知识检索失败，请检查知识服务和已导入的索引")
-			}
-
-			total := len(results)
-			if len(results) > topK {
-				results = results[:topK]
-			}
-			truncated := total > len(results)
-
-			hits := make([]knowledgeHit, 0, len(results))
-			for _, result := range results {
-				if result.Chunk == nil {
-					continue
+				retrieval, err := opts.Provider(callCtx)
+				if err != nil || retrieval == nil {
+					return "", errors.New("知识检索服务不可用")
 				}
-				content := result.Chunk.Content
-				contentTruncated := false
-				if len([]rune(content)) > opts.MaxContentChars {
-					content = truncateRunes(content, opts.MaxContentChars)
-					contentTruncated = true
-					truncated = true
-				}
-				hits = append(hits, knowledgeHit{
-					Source:           result.Chunk.Source,
-					DocID:            result.Chunk.DocID,
-					SourceURL:        result.Chunk.SourceURL,
-					Title:            result.Chunk.Title,
-					Content:          content,
-					Score:            result.Score,
-					LastVerifiedAt:   result.Chunk.LastVerifiedAt,
-					ContentTruncated: contentTruncated,
-				})
-			}
-
-			response := knowledgeResponse{
-				Results:     hits,
-				ResultCount: total,
-				Truncated:   truncated,
-			}
-			if response.Results == nil {
-				response.Results = []knowledgeHit{}
-			}
-			if truncated {
-				response.Notice = "检索结果已截断"
-			}
-
-			for {
-				encoded, err := json.Marshal(response)
+				results, err := retrieval.Retrieve(callCtx, input.Query, topK)
 				if err != nil {
-					return "", errors.New("结果编码失败")
+					return "", errors.New("知识检索失败，请检查知识服务和已导入的索引")
 				}
-				if len(encoded) <= opts.MaxResultBytes || len(response.Results) == 0 {
-					return string(encoded), nil
+
+				total := len(results)
+				if len(results) > topK {
+					results = results[:topK]
 				}
-				response.Results = response.Results[:len(response.Results)/2]
-				response.Truncated = true
-				response.Notice = "检索结果已截断"
-			}
+				truncated := total > len(results)
+
+				hits := make([]knowledgeHit, 0, len(results))
+				for _, result := range results {
+					if result.Chunk == nil {
+						continue
+					}
+					content := result.Chunk.Content
+					contentTruncated := false
+					if len([]rune(content)) > opts.MaxContentChars {
+						content = truncateRunes(content, opts.MaxContentChars)
+						contentTruncated = true
+						truncated = true
+					}
+					hits = append(hits, knowledgeHit{
+						Source:           result.Chunk.Source,
+						DocID:            result.Chunk.DocID,
+						SourceURL:        result.Chunk.SourceURL,
+						Title:            result.Chunk.Title,
+						Content:          content,
+						Score:            result.Score,
+						LastVerifiedAt:   result.Chunk.LastVerifiedAt,
+						ContentTruncated: contentTruncated,
+					})
+				}
+
+				response := knowledgeResponse{
+					Results:     hits,
+					ResultCount: total,
+					Truncated:   truncated,
+				}
+				if response.Results == nil {
+					response.Results = []knowledgeHit{}
+				}
+				if truncated {
+					response.Notice = "检索结果已截断"
+				}
+
+				for {
+					encoded, err := json.Marshal(response)
+					if err != nil {
+						return "", errors.New("结果编码失败")
+					}
+					if len(encoded) <= opts.MaxResultBytes || len(response.Results) == 0 {
+						return string(encoded), nil
+					}
+					response.Results = response.Results[:len(response.Results)/2]
+					response.Truncated = true
+					response.Notice = "检索结果已截断"
+				}
+			}, nil
 		},
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/agentcore"
 	"Pigo-agent/internal/tools/prometheus"
 )
 
@@ -31,7 +31,7 @@ type PrometheusOptions struct {
 }
 
 // NewPrometheusTools 构造即时查询、范围查询和告警查询工具。
-func NewPrometheusTools(opts PrometheusOptions) []tools.Tool {
+func NewPrometheusTools(opts PrometheusOptions) []agentcore.Tool {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
 	}
@@ -46,84 +46,98 @@ func NewPrometheusTools(opts PrometheusOptions) []tools.Tool {
 	}
 	client := prometheus.New(opts.URL)
 
-	return []tools.Tool{
+	return []agentcore.Tool{
 		{
-			Name:        "prometheus_query",
-			Description: "执行 Prometheus 即时查询（PromQL），返回指标结果；服务地址由服务端配置。",
-			Parameters: json.RawMessage(`{
-				"type":"object",
-				"properties":{"query":{"type":"string","description":"PromQL 查询表达式"}},
-				"required":["query"]
-			}`),
-			Run: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return runPrometheusInstant(ctx, client, opts, args)
+			Definition: agentcore.ToolDefinition{
+				Name:        "prometheus_query",
+				Description: "执行 Prometheus 即时查询（PromQL），返回指标结果；服务地址由服务端配置。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{"query":{"type":"string","description":"PromQL 查询表达式"}},
+					"required":["query"]
+				}`),
+			},
+			Prepare: func(args json.RawMessage) (agentcore.ExecuteFunc, error) {
+				return preparePrometheusInstant(client, opts, args)
 			},
 		},
 		{
-			Name:        "prometheus_range_query",
-			Description: "执行 Prometheus 范围查询（PromQL），时间跨度最多 24 小时，每条序列最多 100 个采样点。",
-			Parameters: json.RawMessage(`{
-				"type":"object",
-				"properties":{
-					"query":{"type":"string","description":"PromQL 查询表达式"},
-					"start":{"type":"string","description":"开始时间（RFC3339 或 Unix 秒），默认 30 分钟前"},
-					"end":{"type":"string","description":"结束时间（RFC3339 或 Unix 秒），默认当前时间"},
-					"step":{"type":"string","description":"采样步长（如 60s），默认 60s，最小 1s"}
-				},
-				"required":["query"]
-			}`),
-			Run: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return runPrometheusRange(ctx, client, opts, args)
+			Definition: agentcore.ToolDefinition{
+				Name:        "prometheus_range_query",
+				Description: "执行 Prometheus 范围查询（PromQL），时间跨度最多 24 小时，每条序列最多 100 个采样点。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"query":{"type":"string","description":"PromQL 查询表达式"},
+						"start":{"type":"string","description":"开始时间（RFC3339 或 Unix 秒），默认 30 分钟前"},
+						"end":{"type":"string","description":"结束时间（RFC3339 或 Unix 秒），默认当前时间"},
+						"step":{"type":"string","description":"采样步长（如 60s），默认 60s，最小 1s"}
+					},
+					"required":["query"]
+				}`),
+			},
+			Prepare: func(args json.RawMessage) (agentcore.ExecuteFunc, error) {
+				return preparePrometheusRange(client, opts, args)
 			},
 		},
 		{
-			Name:        "prometheus_alerts",
-			Description: "查询 Prometheus 当前告警；默认只返回 firing 告警，可选择包含 pending/inactive。",
-			Parameters: json.RawMessage(`{
-				"type":"object",
-				"properties":{"include_inactive":{"type":"boolean","description":"是否包含非 firing 告警"}}
-			}`),
-			Run: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return runPrometheusAlerts(ctx, client, opts, args)
+			Definition: agentcore.ToolDefinition{
+				Name:        "prometheus_alerts",
+				Description: "查询 Prometheus 当前告警；默认只返回 firing 告警，可选择包含 pending/inactive。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{"include_inactive":{"type":"boolean","description":"是否包含非 firing 告警"}}
+				}`),
+			},
+			Prepare: func(args json.RawMessage) (agentcore.ExecuteFunc, error) {
+				return preparePrometheusAlerts(client, opts, args)
 			},
 		},
 	}
 }
 
-func runPrometheusInstant(ctx context.Context, client *prometheus.Tool, opts PrometheusOptions, args json.RawMessage) (string, error) {
+func preparePrometheusInstant(client *prometheus.Tool, opts PrometheusOptions, args json.RawMessage) (agentcore.ExecuteFunc, error) {
+	if !agentcore.IsJSONObject(args) {
+		return nil, errors.New("参数不是有效的 JSON 对象")
+	}
 	var input struct {
 		Query string `json:"query"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
-		return "", errors.New("参数不是有效的 JSON")
+		return nil, errors.New("参数不是有效的 JSON")
 	}
 	if err := validatePromQuery(input.Query); err != nil {
-		return "", err
+		return nil, err
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
-	raw, err := client.Run(callCtx, string(args))
-	if err != nil {
-		return "", prometheusError(err)
-	}
+	return func(ctx context.Context) (string, error) {
+		callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+		raw, err := client.Run(callCtx, string(args))
+		if err != nil {
+			return "", prometheusError(err)
+		}
 
-	var data map[string]any
-	if err := json.Unmarshal([]byte(raw), &data); err != nil {
-		return "", errors.New("Prometheus 响应格式错误")
-	}
-	if data == nil {
-		data = make(map[string]any)
-	}
-	clampPrometheusResult(data, opts.MaxSeries, opts.MaxResultBytes)
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		return "", errors.New("Prometheus 响应格式错误")
-	}
-	return string(encoded), nil
+		var data map[string]any
+		if err := json.Unmarshal([]byte(raw), &data); err != nil {
+			return "", errors.New("Prometheus 响应格式错误")
+		}
+		if data == nil {
+			data = make(map[string]any)
+		}
+		clampPrometheusResult(data, opts.MaxSeries, opts.MaxResultBytes)
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return "", errors.New("Prometheus 响应格式错误")
+		}
+		return string(encoded), nil
+	}, nil
 }
 
-func runPrometheusRange(ctx context.Context, client *prometheus.Tool, opts PrometheusOptions, args json.RawMessage) (string, error) {
+func preparePrometheusRange(client *prometheus.Tool, opts PrometheusOptions, args json.RawMessage) (agentcore.ExecuteFunc, error) {
+	if !agentcore.IsJSONObject(args) {
+		return nil, errors.New("参数不是有效的 JSON 对象")
+	}
 	var input struct {
 		Query string `json:"query"`
 		Start string `json:"start"`
@@ -131,14 +145,14 @@ func runPrometheusRange(ctx context.Context, client *prometheus.Tool, opts Prome
 		Step  string `json:"step"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
-		return "", errors.New("参数不是有效的 JSON")
+		return nil, errors.New("参数不是有效的 JSON")
 	}
 	if err := validatePromQuery(input.Query); err != nil {
-		return "", err
+		return nil, err
 	}
 	start, end, step, err := normalizeRange(input.Start, input.End, input.Step)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	request, err := json.Marshal(map[string]string{
 		"query": input.Query,
@@ -147,102 +161,109 @@ func runPrometheusRange(ctx context.Context, client *prometheus.Tool, opts Prome
 		"step":  step.String(),
 	})
 	if err != nil {
-		return "", errors.New("参数不是有效的 JSON")
+		return nil, errors.New("参数不是有效的 JSON")
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
-	raw, err := client.RunRange(callCtx, string(request))
-	if err != nil {
-		return "", prometheusError(err)
-	}
-
-	var series []prometheus.RangeSeries
-	if err := json.Unmarshal([]byte(raw), &series); err != nil {
-		return "", errors.New("Prometheus 响应格式错误")
-	}
-	total := len(series)
-	truncated := false
-	for _, item := range series {
-		truncated = truncated || item.Truncated
-	}
-	if len(series) > opts.MaxSeries {
-		series = series[:opts.MaxSeries]
-		truncated = true
-	}
-
-	response := struct {
-		Series      []prometheus.RangeSeries `json:"series"`
-		ResultCount int                      `json:"result_count"`
-		Truncated   bool                     `json:"truncated"`
-		Notice      string                   `json:"notice,omitempty"`
-	}{Series: series, ResultCount: total, Truncated: truncated}
-	if response.Series == nil {
-		response.Series = []prometheus.RangeSeries{}
-	}
-	if truncated {
-		response.Notice = "结果已按服务端限制截断"
-	}
-	for {
-		encoded, err := json.Marshal(response)
+	return func(ctx context.Context) (string, error) {
+		callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+		raw, err := client.RunRange(callCtx, string(request))
 		if err != nil {
+			return "", prometheusError(err)
+		}
+
+		var series []prometheus.RangeSeries
+		if err := json.Unmarshal([]byte(raw), &series); err != nil {
 			return "", errors.New("Prometheus 响应格式错误")
 		}
-		if len(encoded) <= opts.MaxResultBytes || len(response.Series) == 0 {
-			return string(encoded), nil
+		total := len(series)
+		truncated := false
+		for _, item := range series {
+			truncated = truncated || item.Truncated
 		}
-		response.Series = response.Series[:len(response.Series)/2]
-		response.Truncated = true
-		response.Notice = "结果已按服务端限制截断"
-	}
+		if len(series) > opts.MaxSeries {
+			series = series[:opts.MaxSeries]
+			truncated = true
+		}
+
+		response := struct {
+			Series      []prometheus.RangeSeries `json:"series"`
+			ResultCount int                      `json:"result_count"`
+			Truncated   bool                     `json:"truncated"`
+			Notice      string                   `json:"notice,omitempty"`
+		}{Series: series, ResultCount: total, Truncated: truncated}
+		if response.Series == nil {
+			response.Series = []prometheus.RangeSeries{}
+		}
+		if truncated {
+			response.Notice = "结果已按服务端限制截断"
+		}
+		for {
+			encoded, err := json.Marshal(response)
+			if err != nil {
+				return "", errors.New("Prometheus 响应格式错误")
+			}
+			if len(encoded) <= opts.MaxResultBytes || len(response.Series) == 0 {
+				return string(encoded), nil
+			}
+			response.Series = response.Series[:len(response.Series)/2]
+			response.Truncated = true
+			response.Notice = "结果已按服务端限制截断"
+		}
+	}, nil
 }
 
-func runPrometheusAlerts(ctx context.Context, client *prometheus.Tool, opts PrometheusOptions, args json.RawMessage) (string, error) {
+func preparePrometheusAlerts(client *prometheus.Tool, opts PrometheusOptions, args json.RawMessage) (agentcore.ExecuteFunc, error) {
 	var input struct {
 		IncludeInactive bool `json:"include_inactive"`
 	}
-	if len(args) > 0 {
+	if len(strings.TrimSpace(string(args))) > 0 && string(args) != "{}" {
+		if !agentcore.IsJSONObject(args) {
+			return nil, errors.New("参数不是有效的 JSON 对象")
+		}
 		if err := json.Unmarshal(args, &input); err != nil {
-			return "", errors.New("参数不是有效的 JSON")
+			return nil, errors.New("参数不是有效的 JSON")
 		}
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
-	raw, err := client.RunAlerts(callCtx, string(args))
-	if err != nil {
-		return "", prometheusError(err)
-	}
-
-	var alerts []prometheus.AlertInfo
-	if err := json.Unmarshal([]byte(raw), &alerts); err != nil {
-		return "", errors.New("Prometheus 响应格式错误")
-	}
-	total := len(alerts)
-	truncated := false
-	if len(alerts) > opts.MaxAlerts {
-		alerts = alerts[:opts.MaxAlerts]
-		truncated = true
-	}
-	response := struct {
-		Alerts      []prometheus.AlertInfo `json:"alerts"`
-		ResultCount int                    `json:"result_count"`
-		Truncated   bool                   `json:"truncated"`
-	}{Alerts: alerts, ResultCount: total, Truncated: truncated}
-	if response.Alerts == nil {
-		response.Alerts = []prometheus.AlertInfo{}
-	}
-	for {
-		encoded, err := json.Marshal(response)
+	return func(ctx context.Context) (string, error) {
+		callCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+		raw, err := client.RunAlerts(callCtx, string(args))
 		if err != nil {
+			return "", prometheusError(err)
+		}
+
+		var alerts []prometheus.AlertInfo
+		if err := json.Unmarshal([]byte(raw), &alerts); err != nil {
 			return "", errors.New("Prometheus 响应格式错误")
 		}
-		if len(encoded) <= opts.MaxResultBytes || len(response.Alerts) == 0 {
-			return string(encoded), nil
+		total := len(alerts)
+		truncated := false
+		if len(alerts) > opts.MaxAlerts {
+			alerts = alerts[:opts.MaxAlerts]
+			truncated = true
 		}
-		response.Alerts = response.Alerts[:len(response.Alerts)/2]
-		response.Truncated = true
-	}
+		response := struct {
+			Alerts      []prometheus.AlertInfo `json:"alerts"`
+			ResultCount int                    `json:"result_count"`
+			Truncated   bool                   `json:"truncated"`
+		}{Alerts: alerts, ResultCount: total, Truncated: truncated}
+		if response.Alerts == nil {
+			response.Alerts = []prometheus.AlertInfo{}
+		}
+		for {
+			encoded, err := json.Marshal(response)
+			if err != nil {
+				return "", errors.New("Prometheus 响应格式错误")
+			}
+			if len(encoded) <= opts.MaxResultBytes || len(response.Alerts) == 0 {
+				return string(encoded), nil
+			}
+			response.Alerts = response.Alerts[:len(response.Alerts)/2]
+			response.Truncated = true
+		}
+	}, nil
 }
 
 func validatePromQuery(query string) error {

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"Pigo-agent/cmd/internal/knowledgecfg"
 	"Pigo-agent/configs"
+	"Pigo-agent/internal/app"
 	"Pigo-agent/internal/knowledge/evaluation"
 	"Pigo-agent/internal/knowledge/rag"
 )
@@ -43,7 +43,7 @@ func run(configPath, qrelsPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	builder, err := rag.New(knowledgecfg.From(cfg))
+	builder, err := rag.New(app.KnowledgeConfig(cfg))
 	if err != nil {
 		return err
 	}

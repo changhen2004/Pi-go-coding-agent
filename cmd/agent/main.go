@@ -16,13 +16,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"Pigo-agent/cmd/internal/toolcfg"
 	"Pigo-agent/configs"
 	agentapi "Pigo-agent/internal/api/agent"
-	"Pigo-agent/internal/llm"
+	"Pigo-agent/internal/app"
+	"Pigo-agent/internal/runtime"
 	"Pigo-agent/internal/session"
 	"Pigo-agent/internal/store"
-	"Pigo-agent/internal/tools"
 )
 
 func main() {
@@ -72,29 +71,22 @@ func run(ctx context.Context, configPath, listenAddr, dbPath string) error {
 	models := make(map[string]session.Model, len(connections))
 	for name, model := range connections {
 		models[name] = session.Model{
-			Provider:        llm.NewOpenAI(model.BaseURL, model.APIKey, model.Model),
+			Provider:        app.NewStream(model),
 			ContextWindow:   model.ContextWindow,
 			MaxOutputTokens: model.MaxOutputTokens,
 		}
 	}
 
-	available, err := toolcfg.Ops(cfg)
+	available, closers, err := app.ReadOnlyTools(cfg)
 	if err != nil {
 		return err
 	}
-	if cfg.RAG.Enabled {
-		tool, builder, err := toolcfg.Knowledge(cfg)
-		if err != nil {
-			return err
-		}
-		defer builder.Close()
-		available = append(available, tool)
+	for i := len(closers) - 1; i >= 0; i-- {
+		defer closers[i].Close()
 	}
-	registry := tools.NewRegistry()
-	for _, tool := range available {
-		if err := registry.Register(tool); err != nil {
-			return err
-		}
+	toolSet, err := runtime.NewToolSet(available)
+	if err != nil {
+		return err
 	}
 
 	lock, err := store.Lock(dbPath)
@@ -120,7 +112,7 @@ func run(ctx context.Context, configPath, listenAddr, dbPath string) error {
 		RunBudget:        time.Duration(settings.RunBudgetSeconds) * time.Second,
 		ApprovalTTL:      time.Duration(settings.ApprovalTTLSeconds) * time.Second,
 		SystemPrompt:     settings.SystemPrompt,
-		Registry:         registry,
+		Tools:            toolSet,
 		ProcessID:        uuid.NewString(),
 		SubscriberBuffer: settings.SubscriberBuffer,
 	})
@@ -139,7 +131,7 @@ func run(ctx context.Context, configPath, listenAddr, dbPath string) error {
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(listener) }()
-	slog.Info("本地 HTTP 服务启动", "addr", listener.Addr(), "tools", registry.Names())
+	slog.Info("本地 HTTP 服务启动", "addr", listener.Addr(), "tools", toolSet.Names())
 	var serveErr error
 	select {
 	case serveErr = <-errCh:

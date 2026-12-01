@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"Pigo-agent/internal/llm"
 )
 
 func TestCodingWorkflow(t *testing.T) {
@@ -28,10 +26,7 @@ func TestCodingWorkflow(t *testing.T) {
 			}
 			step := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var req struct {
-					Messages []llm.Message
-					Tools    []llm.Tool
-				}
+				var req wireModelRequest
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					t.Error(err)
 					return

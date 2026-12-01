@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"Pigo-agent/internal/llm"
 	"Pigo-agent/internal/session"
 )
 
@@ -147,7 +146,55 @@ func (d *DB) CompletedHistory(ctx context.Context, conversationID, excludeRunID 
 		}
 		out = append(out, *message)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 释放唯一写连接后再查询执行状态。
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	// 由已有工具执行状态恢复可知的错误标记；没有执行记录时保持未知。
+	statuses, err := d.completedToolStatuses(ctx, conversationID, excludeRunID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Role != session.RoleTool || out[i].ToolCallID == "" {
+			continue
+		}
+		status, ok := statuses[out[i].RunID+"\x00"+out[i].ToolCallID]
+		if !ok {
+			continue
+		}
+		out[i].ToolStatus = status
+		out[i].IsError = status != string(session.ToolSucceeded)
+	}
+	return out, nil
+}
+
+// completedToolStatuses 返回已完成运行的工具执行状态，按 run_id + tool_call_id 索引。
+func (d *DB) completedToolStatuses(ctx context.Context, conversationID, excludeRunID string) (map[string]string, error) {
+	rows, err := d.db.QueryContext(ctx, `
+		SELECT te.run_id, te.tool_call_id, te.status
+		FROM tool_executions te
+		JOIN runs r ON r.id = te.run_id
+		WHERE r.conversation_id = ? AND r.id <> ? AND r.status = 'completed'`,
+		conversationID, excludeRunID)
+	if err != nil {
+		return nil, fmt.Errorf("查询工具执行状态: %w", err)
+	}
+	defer rows.Close()
+
+	statuses := make(map[string]string)
+	for rows.Next() {
+		var runID, callID, status string
+		if err := rows.Scan(&runID, &callID, &status); err != nil {
+			return nil, err
+		}
+		statuses[runID+"\x00"+callID] = status
+	}
+	return statuses, rows.Err()
 }
 
 // AppendMessage 追加一条消息，序号在 SQL 内递增。
@@ -542,7 +589,7 @@ func scanMessage(row rowScanner) (*session.Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	message.Role = llmRole(role)
+	message.Role = session.Role(role)
 	message.Status = session.MessageStatus(status)
 	message.CreatedAt = fromMillis(created)
 	if calls != "" {
@@ -585,8 +632,6 @@ func scanApproval(row rowScanner) (*session.Approval, error) {
 	approval.UpdatedAt = fromMillis(updated)
 	return &approval, nil
 }
-
-func llmRole(role string) llm.Role { return llm.Role(role) }
 
 func millis(t time.Time) int64 {
 	if t.IsZero() {

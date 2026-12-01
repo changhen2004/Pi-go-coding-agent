@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"Pigo-agent/internal/agent/core"
+	"Pigo-agent/internal/agentcore"
 )
 
 // approvalWaiter 把审批决定从 HTTP 入口转交给正在等待的运行。
@@ -72,7 +72,7 @@ func (s *Service) awaitApproval(ctx context.Context, waiter *approvalWaiter) (Ap
 		}
 	}
 
-	return ApprovalExpired, core.ErrApprovalExpired
+	return ApprovalExpired, agentcore.ErrApprovalExpired
 }
 
 // Decide 记录审批决定并唤醒等待中的运行；不直接执行工具。

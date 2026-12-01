@@ -19,13 +19,11 @@ import (
 
 	"golang.org/x/term"
 
-	"Pigo-agent/cmd/internal/toolcfg"
 	"Pigo-agent/configs"
-	"Pigo-agent/internal/agent/core"
-	"Pigo-agent/internal/llm"
-	"Pigo-agent/internal/session"
-	"Pigo-agent/internal/tools"
-	"Pigo-agent/internal/tools/workspace"
+	"Pigo-agent/internal/agentcore"
+	"Pigo-agent/internal/app"
+	"Pigo-agent/internal/clisession"
+	"Pigo-agent/internal/runtime"
 )
 
 const systemPrompt = `你是本地 coding-agent。先检查目录、项目说明与相关源码，理解任务后小步修改，每个功能完成后立即运行相关测试或构建；失败先读错误再修正。用 search_text 定位，用 read_file 获取原文和版本哈希，用 edit_file 唯一替换，创建文件用 create_file。不要根据截断的文本覆盖文件。只有实际提供的工具可用，未提供写入工具时只分析并提出建议。
@@ -86,8 +84,8 @@ func runWithInput(ctx context.Context, args []string, getenv func(string) string
 		fmt.Fprintln(stderr, "请通过 PI_AGENT_BASE_URL 指定 OpenAI 兼容 API 前缀，例如 http://127.0.0.1:8000/v1")
 		return 2
 	}
-	model := strings.TrimSpace(getenv("PI_AGENT_MODEL"))
-	if model == "" {
+	modelName := strings.TrimSpace(getenv("PI_AGENT_MODEL"))
+	if modelName == "" {
 		fmt.Fprintln(stderr, "请通过 PI_AGENT_MODEL 指定模型")
 		return 2
 	}
@@ -102,59 +100,45 @@ func runWithInput(ctx context.Context, args []string, getenv func(string) string
 		fmt.Fprintln(stderr, "打开工作区:", err)
 		return 1
 	}
-	defer root.Close()
 
-	registry := tools.NewRegistry()
-	available := workspace.ReadOnlyTools(root)
+	envOptions := app.EnvOptions{
+		Model: config.ModelConfig{
+			BaseURL: endpoint.String(),
+			APIKey:  getenv("PI_AGENT_API_KEY"),
+			Model:   modelName,
+		},
+		WorkspaceRoot: root,
+		WorkspacePath: workdir,
+		AllowWrite:    *write,
+	}
 	if *opsConfig != "" {
 		cfg, err := config.Load(*opsConfig)
 		if err != nil {
 			fmt.Fprintln(stderr, "运维配置:", err)
+			_ = root.Close()
 			return 2
 		}
-		monitoring, err := toolcfg.Ops(cfg)
-		if err != nil {
-			fmt.Fprintln(stderr, "运维配置:", err)
-			return 2
-		}
-		if len(monitoring) == 0 {
-			fmt.Fprintln(stderr, "运维配置需至少启用 Prometheus 或 RabbitMQ")
-			return 2
-		}
-		available = append(available, monitoring...)
+		envOptions.Ops = cfg
 	}
 	if *ragConfig != "" {
 		cfg, err := config.Load(*ragConfig)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
+			_ = root.Close()
 			return 2
 		}
-		knowledge, builder, err := toolcfg.Knowledge(cfg)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
-		defer builder.Close()
-		available = append(available, knowledge)
+		envOptions.RAG = cfg
 	}
-	if *write {
-		available = append(available, workspace.EditTools(root)...)
-		available = append(available, workspace.CommandTool(workdir))
+	env, err := app.SetupAgentEnv(envOptions)
+	if err != nil {
+		fmt.Fprintln(stderr, "装配运行环境:", err)
+		return 2
 	}
-	for _, tool := range available {
-		if err := registry.Register(tool); err != nil {
-			fmt.Fprintln(stderr, "注册工作区工具:", err)
-			return 1
-		}
-	}
-	runConfig := core.RunConfig{
-		SystemPrompt: systemPrompt,
-		User:         strings.TrimSpace(*prompt),
-		MaxRounds:    *rounds,
-		Budget:       *budget,
-	}
-	var store *session.Store
+	defer env.Close()
+
+	var store *clisession.Store
 	var version int64
+	var history []agentcore.Turn
 	if name != "" {
 		store, err = openSession(ctx, *sessionDB, workdir, name)
 		if err != nil {
@@ -162,26 +146,47 @@ func runWithInput(ctx context.Context, args []string, getenv func(string) string
 			return 1
 		}
 		defer store.Close()
-		runConfig.History, version, err = store.Load(ctx)
+		history, version, err = store.Load(ctx)
 		if err != nil {
 			fmt.Fprintln(stderr, "读取会话:", err)
 			return 1
 		}
 	}
-	provider := llm.NewOpenAI(endpoint.String(), getenv("PI_AGENT_API_KEY"), model)
+
 	hooks := &cliHooks{input: bufio.NewReader(stdin), output: stderr, allowWrite: *write, verbose: *verbose || *write, workdir: workdir}
-	result, err := core.New(provider, registry, hooks).Run(ctx, runConfig)
-	if err != nil {
+	result, runErr := runtime.Run(ctx, runtime.Config{
+		Input: agentcore.Input{
+			System:          systemPrompt,
+			History:         history,
+			Messages:        []agentcore.Message{agentcore.UserMessage{Text: strings.TrimSpace(*prompt)}},
+			ContextWindow:   32768,
+			MaxOutputTokens: 2048,
+			Budget:          *budget,
+		},
+		Stream:    env.Stream,
+		Tools:     env.Tools,
+		Hooks:     agentcore.Hooks{Before: hooks.Before, After: hooks.After},
+		MaxRounds: *rounds,
+		Budget:    *budget,
+	})
+	if runErr != nil {
+		reason := result.Reason
+		if reason == "" {
+			reason = runErr.Error()
+		}
+		fmt.Fprintf(stderr, "运行结束（%s）: %s\n", result.Status, reason)
+		return 1
+	}
+	if result.Status != agentcore.StatusCompleted {
 		fmt.Fprintf(stderr, "运行结束（%s）: %s\n", result.Status, result.Reason)
 		return 1
 	}
-	if _, err := fmt.Fprintln(stdout, result.Content); err != nil {
+	if _, err := fmt.Fprintln(stdout, result.Content()); err != nil {
 		fmt.Fprintln(stderr, "写入回答:", err)
 		return 1
 	}
 	if store != nil {
-		messages := append([]llm.Message{{Role: llm.RoleUser, Content: runConfig.User}}, result.Messages...)
-		if err := store.Append(ctx, version, core.Turn{Messages: messages}); err != nil {
+		if err := store.Append(ctx, version, agentcore.Turn{Messages: result.Messages}); err != nil {
 			fmt.Fprintln(stderr, "保存会话:", err)
 			return 1
 		}
@@ -189,7 +194,7 @@ func runWithInput(ctx context.Context, args []string, getenv func(string) string
 	return 0
 }
 
-func openSession(ctx context.Context, dbPath, workdir, name string) (*session.Store, error) {
+func openSession(ctx context.Context, dbPath, workdir, name string) (*clisession.Store, error) {
 	if dbPath == "" {
 		configDir, err := os.UserConfigDir()
 		if err != nil {
@@ -201,7 +206,7 @@ func openSession(ctx context.Context, dbPath, workdir, name string) (*session.St
 	if err != nil {
 		return nil, err
 	}
-	return session.Open(ctx, dbPath, workspace, name)
+	return clisession.Open(ctx, dbPath, workspace, name)
 }
 
 type cliHooks struct {
@@ -212,26 +217,30 @@ type cliHooks struct {
 	workdir    string
 }
 
-func (h *cliHooks) EndTool(_ context.Context, call llm.ToolCall, status core.ToolStatus, _ string) error {
+func (h *cliHooks) After(_ context.Context, call agentcore.ToolCall, result agentcore.ToolResultMessage) error {
 	if h.verbose {
-		_, err := fmt.Fprintf(h.output, "工具 %q: %s\n", call.Function.Name, status)
+		_, err := fmt.Fprintf(h.output, "工具 %q: %s\n", call.Name, result.Status)
 		return err
 	}
 	return nil
 }
 
-func (h *cliHooks) BeginTool(ctx context.Context, _ llm.ToolCall, tool tools.Tool, args json.RawMessage) error {
+func (h *cliHooks) Before(ctx context.Context, call agentcore.ToolCall, tool agentcore.Tool) (agentcore.Decision, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return agentcore.DecisionDeny, err
 	}
 	if tool.RequiresApproval {
 		if !h.allowWrite {
-			return core.ErrToolRejected
+			return agentcore.DecisionDeny, nil
 		}
 		// JSON 字符串中的控制字符保持转义，避免源码或命令伪造终端审批界面。
+		args := call.Arguments
+		if strings.TrimSpace(args) == "" {
+			args = "{}"
+		}
 		var preview bytes.Buffer
-		if err := json.Indent(&preview, args, "", "  "); err != nil {
-			return err
+		if err := json.Indent(&preview, []byte(args), "", "  "); err != nil {
+			return agentcore.DecisionDeny, err
 		}
 		var display strings.Builder
 		for _, r := range preview.String() {
@@ -241,8 +250,8 @@ func (h *cliHooks) BeginTool(ctx context.Context, _ llm.ToolCall, tool tools.Too
 				display.WriteRune(r)
 			}
 		}
-		if _, err := fmt.Fprintf(h.output, "\n工作区 %q\n操作 %s（命令具有当前用户权限）\n%s\n仅本次批准？输入 yes，其余输入拒绝: ", h.workdir, tool.Name, display.String()); err != nil {
-			return err
+		if _, err := fmt.Fprintf(h.output, "\n工作区 %q\n操作 %s（命令具有当前用户权限）\n%s\n仅本次批准？输入 yes，其余输入拒绝: ", h.workdir, tool.Definition.Name, display.String()); err != nil {
+			return agentcore.DecisionDeny, err
 		}
 		type answer struct {
 			line string
@@ -252,12 +261,12 @@ func (h *cliHooks) BeginTool(ctx context.Context, _ llm.ToolCall, tool tools.Too
 		go func() { line, err := h.input.ReadString('\n'); answers <- answer{line, err} }()
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return agentcore.DecisionDeny, ctx.Err()
 		case a := <-answers:
 			if a.err != nil || strings.TrimSpace(a.line) != "yes" {
-				return core.ErrToolRejected
+				return agentcore.DecisionDeny, nil
 			}
 		}
 	}
-	return ctx.Err()
+	return agentcore.DecisionAllow, ctx.Err()
 }

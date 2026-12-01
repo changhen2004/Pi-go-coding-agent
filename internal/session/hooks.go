@@ -2,85 +2,49 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
-	"Pigo-agent/internal/agent/core"
-	"Pigo-agent/internal/llm"
-	"Pigo-agent/internal/tools"
+	"Pigo-agent/internal/agentcore"
 )
 
-// runHooks 实现核心定义的同步回调契约。
+// runHooks 把运行时事件与工具钩子映射到会话持久化、审批和 SSE。
 //
 // 所有关键保存都使用独立的、有上限的持久化上下文：客户端断连或运行取消
 // 不能丢弃已经产生的完整消息与工具结果。
 type runHooks struct {
-	svc  *Service
-	run  Run
-	mu   sync.Mutex
-	exec map[string][]string // tool_call_id -> 执行记录 ID（允许重复 ID）
+	svc   *Service
+	run   Run
+	mu    sync.Mutex
+	exec  map[string][]string // tool_call_id -> 执行记录 ID（允许重复 ID）
+	saved map[string]bool     // 已由 After 写入结果的调用
 }
 
 func newRunHooks(svc *Service, run Run) *runHooks {
-	return &runHooks{svc: svc, run: run, exec: make(map[string][]string)}
-}
-
-// SaveMessages 同步保存完整消息。
-func (h *runHooks) SaveMessages(_ context.Context, messages []llm.Message) error {
-	ctx, cancel := h.svc.persistContext()
-	defer cancel()
-
-	for _, message := range messages {
-		record := Message{
-			ConversationID: h.run.ConversationID,
-			RunID:          h.run.ID,
-			Role:           message.Role,
-			Content:        message.Content,
-			ToolCalls:      message.ToolCalls,
-			ToolCallID:     message.ToolCallID,
-			Name:           message.Name,
-			Status:         MessageComplete,
-			CreatedAt:      time.Now(),
-		}
-		if err := h.svc.store.AppendMessage(ctx, record); err != nil {
-			return err
-		}
+	return &runHooks{
+		svc:   svc,
+		run:   run,
+		exec:  make(map[string][]string),
+		saved: make(map[string]bool),
 	}
-	return nil
 }
 
-// SaveDraft 保存未完成文本，不能当作完整回复进入后续上下文。
-func (h *runHooks) SaveDraft(_ context.Context, content string) error {
-	ctx, cancel := h.svc.persistContext()
-	defer cancel()
-
-	err := h.svc.store.AppendMessage(ctx, Message{
-		ConversationID: h.run.ConversationID,
-		RunID:          h.run.ID,
-		Role:           llm.RoleAssistant,
-		Content:        content,
-		Status:         MessageDraft,
-		CreatedAt:      time.Now(),
-	})
-	if err != nil {
-		h.svc.logger.Error("保存未完成草稿失败", "run_id", h.run.ID, "error", err)
-	}
-	return err
+func (h *runHooks) hooks() agentcore.Hooks {
+	return agentcore.Hooks{Before: h.Before, After: h.After}
 }
 
-// BeginTool 保存工具执行记录；需要审批时等待决定并取得执行权。
-func (h *runHooks) BeginTool(ctx context.Context, call llm.ToolCall, tool tools.Tool, args json.RawMessage) error {
+// Before 保存工具执行记录；需要审批时等待决定并取得执行权。
+func (h *runHooks) Before(ctx context.Context, call agentcore.ToolCall, tool agentcore.Tool) (agentcore.Decision, error) {
 	now := time.Now()
 	execution := ToolExecution{
 		ID:               uuid.NewString(),
 		RunID:            h.run.ID,
 		ToolCallID:       call.ID,
-		ToolName:         tool.Name,
-		Arguments:        string(args),
+		ToolName:         tool.Definition.Name,
+		Arguments:        call.Arguments,
 		RequiresApproval: tool.RequiresApproval,
 		CreatedAt:        now,
 		UpdatedAt:        now,
@@ -89,11 +53,10 @@ func (h *runHooks) BeginTool(ctx context.Context, call llm.ToolCall, tool tools.
 	if !tool.RequiresApproval {
 		execution.Status = ToolRunning
 		if err := h.saveExecution(execution); err != nil {
-			return err
+			return agentcore.DecisionDeny, err
 		}
 		h.remember(call.ID, execution.ID)
-		h.emitToolStart(call, tool.Name, string(args))
-		return nil
+		return agentcore.DecisionAllow, nil
 	}
 
 	execution.Status = ToolPendingApproval
@@ -114,18 +77,18 @@ func (h *runHooks) BeginTool(ctx context.Context, call llm.ToolCall, tool tools.
 	active, err := h.svc.store.BeginApproval(persistCtx, execution, approval)
 	cancel()
 	if err != nil {
-		return err
+		return agentcore.DecisionDeny, err
 	}
 	if !active {
-		return core.ErrRunSuperseded
+		return agentcore.DecisionDeny, agentcore.ErrRunSuperseded
 	}
 
 	h.remember(call.ID, execution.ID)
 	h.svc.emit(h.run.ID, Event{
 		Type:       "approval_required",
 		ToolCallID: call.ID,
-		ToolName:   tool.Name,
-		Arguments:  string(args),
+		ToolName:   tool.Definition.Name,
+		Arguments:  call.Arguments,
 		ApprovalID: approval.ID,
 		Status:     string(ApprovalPending),
 	})
@@ -133,81 +96,146 @@ func (h *runHooks) BeginTool(ctx context.Context, call llm.ToolCall, tool tools.
 	decision, err := h.svc.awaitApproval(ctx, waiter)
 	if err != nil {
 		h.abandonExecution(execution.ID, err)
-		return err
+		return agentcore.DecisionDeny, err
 	}
 
 	switch decision {
 	case ApprovalRejected:
 		if err := h.resumeRun(); err != nil {
-			return err
+			return agentcore.DecisionDeny, err
 		}
-		// 执行记录与拒绝结果由核心调用 EndTool 原子保存。
-		return core.ErrToolRejected
+		// 执行记录与拒绝结果由运行时 After 原子保存。
+		return agentcore.DecisionDeny, nil
 
 	case ApprovalApproved:
 		persistCtx, cancel := h.svc.persistContext()
 		claimed, claimErr := h.svc.store.ClaimApproval(persistCtx, approval.ID, time.Now())
 		cancel()
 		if claimErr != nil {
-			return claimErr
+			return agentcore.DecisionDeny, claimErr
 		}
 		if !claimed {
 			h.updateExecution(execution.ID, ToolCanceled, "审批失效或运行已结束")
-			return core.ErrApprovalExpired
+			return agentcore.DecisionDeny, agentcore.ErrApprovalExpired
 		}
 		// 审批绑定校验：执行权对应的必须是保存时的固定工具与参数。
-		if call.ID != execution.ToolCallID || tool.Name != execution.ToolName || string(args) != execution.Arguments {
+		if call.ID != execution.ToolCallID || tool.Definition.Name != execution.ToolName ||
+			call.Arguments != execution.Arguments {
 			h.updateExecution(execution.ID, ToolCanceled, "审批绑定不一致")
-			return core.ErrRunSuperseded
+			return agentcore.DecisionDeny, agentcore.ErrRunSuperseded
 		}
-		h.emitToolStart(call, tool.Name, string(args))
-		return nil
+		return agentcore.DecisionAllow, nil
 
 	default:
 		h.updateExecution(execution.ID, ToolCanceled, "审批状态未知")
-		return core.ErrApprovalExpired
+		return agentcore.DecisionDeny, agentcore.ErrApprovalExpired
 	}
 }
 
-// EndTool 在同一事务中保存工具执行结果与对应工具消息。
+// After 在同一事务中保存工具执行结果与对应工具消息。
 //
 // 外部操作已经成功但本地事务失败时，结果无法确认；UI 与查询接口会看到
 // 执行记录停在 running，重启处理会把它标为 unknown，不会伪装成普通失败重试。
-func (h *runHooks) EndTool(_ context.Context, call llm.ToolCall, status core.ToolStatus, content string) error {
+func (h *runHooks) After(_ context.Context, call agentcore.ToolCall, result agentcore.ToolResultMessage) error {
 	execID, ok := h.takeExecution(call.ID)
 	if !ok {
-		return fmt.Errorf("未找到工具 %s 的执行记录", call.Function.Name)
+		return fmt.Errorf("未找到工具 %s 的执行记录", call.Name)
 	}
 
-	message := Message{
-		ConversationID: h.run.ConversationID,
-		RunID:          h.run.ID,
-		Role:           llm.RoleTool,
-		Content:        content,
-		ToolCallID:     call.ID,
-		Name:           call.Function.Name,
-		Status:         MessageComplete,
-		CreatedAt:      time.Now(),
+	message := h.toolMessage(call, result)
+	ctx, cancel := h.svc.persistContext()
+	defer cancel()
+	if err := h.svc.store.FinishToolExecution(ctx, execID,
+		ToolExecutionStatus(result.Status), result.Text, message); err != nil {
+		// 外部操作可能已经成功；尽力把执行记录标为结果未知，便于人工核对。
+		if result.Status == agentcore.ToolSucceeded {
+			h.updateExecution(execID, ToolUnknown, result.Text)
+		}
+		return err
+	}
+	h.markSaved(call.ID)
+	return nil
+}
+
+// emit 把核心事件映射为既有 SSE 事件，并承担助手与校验失败结果的持久化。
+func (h *runHooks) emit(_ context.Context, event agentcore.Event) error {
+	switch value := event.(type) {
+	case agentcore.TextDelta:
+		h.svc.emit(h.run.ID, Event{Type: "text_delta", Delta: value.Text})
+
+	case agentcore.MessageEnded:
+		return h.saveAssistant(value.Message)
+
+	case agentcore.ToolStarted:
+		h.svc.emit(h.run.ID, Event{
+			Type:       "tool_start",
+			ToolCallID: value.Call.ID,
+			ToolName:   value.Call.Name,
+			Arguments:  value.Call.Arguments,
+			Status:     string(ToolRunning),
+		})
+
+	case agentcore.ToolEnded:
+		if !h.takeSaved(value.Call.ID) {
+			message := h.toolMessage(value.Call, value.Result)
+			ctx, cancel := h.svc.persistContext()
+			err := h.svc.store.AppendMessage(ctx, message)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+		h.svc.emit(h.run.ID, Event{
+			Type:       "tool_end",
+			ToolCallID: value.Call.ID,
+			ToolName:   value.Call.Name,
+			Status:     string(value.Result.Status),
+			Result:     value.Result.Text,
+		})
+	}
+	return nil
+}
+
+// saveAssistant 保存完整助手消息；异常终止的文本按草稿处理，排除在历史之外。
+func (h *runHooks) saveAssistant(message agentcore.AssistantMessage) error {
+	status := MessageComplete
+	switch message.StopReason {
+	case agentcore.StopError, agentcore.StopAborted, agentcore.StopLength, agentcore.StopContentFilter:
+		status = MessageDraft
+	}
+
+	text := agentcore.TextContent(message)
+	calls := agentcore.ToolCalls(message)
+	if text == "" && len(calls) == 0 {
+		return nil
 	}
 
 	ctx, cancel := h.svc.persistContext()
 	defer cancel()
-	if err := h.svc.store.FinishToolExecution(ctx, execID, ToolExecutionStatus(status), content, message); err != nil {
-		// 外部操作可能已经成功；尽力把执行记录标为结果未知，便于人工核对。
-		if status == core.ToolSucceeded {
-			h.updateExecution(execID, ToolUnknown, content)
-		}
-		return err
-	}
-
-	h.svc.emit(h.run.ID, Event{
-		Type:       "tool_end",
-		ToolCallID: call.ID,
-		ToolName:   call.Function.Name,
-		Status:     string(status),
-		Result:     content,
+	return h.svc.store.AppendMessage(ctx, Message{
+		ConversationID: h.run.ConversationID,
+		RunID:          h.run.ID,
+		Role:           RoleAssistant,
+		Content:        text,
+		ToolCalls:      fromCoreToolCalls(calls),
+		Status:         status,
+		CreatedAt:      time.Now(),
 	})
-	return nil
+}
+
+func (h *runHooks) toolMessage(call agentcore.ToolCall, result agentcore.ToolResultMessage) Message {
+	return Message{
+		ConversationID: h.run.ConversationID,
+		RunID:          h.run.ID,
+		Role:           RoleTool,
+		Content:        result.Text,
+		ToolCallID:     call.ID,
+		Name:           call.Name,
+		Status:         MessageComplete,
+		IsError:        result.IsError,
+		ToolStatus:     string(result.Status),
+		CreatedAt:      time.Now(),
+	}
 }
 
 func (h *runHooks) saveExecution(execution ToolExecution) error {
@@ -239,19 +267,9 @@ func (h *runHooks) resumeRun() error {
 		return err
 	}
 	if !active {
-		return core.ErrRunSuperseded
+		return agentcore.ErrRunSuperseded
 	}
 	return nil
-}
-
-func (h *runHooks) emitToolStart(call llm.ToolCall, name, args string) {
-	h.svc.emit(h.run.ID, Event{
-		Type:       "tool_start",
-		ToolCallID: call.ID,
-		ToolName:   name,
-		Arguments:  args,
-		Status:     string(ToolRunning),
-	})
 }
 
 func (h *runHooks) remember(callID, execID string) {
@@ -274,4 +292,18 @@ func (h *runHooks) takeExecution(callID string) (string, bool) {
 		h.exec[callID] = ids[1:]
 	}
 	return id, true
+}
+
+func (h *runHooks) markSaved(callID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.saved[callID] = true
+}
+
+func (h *runHooks) takeSaved(callID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	saved := h.saved[callID]
+	delete(h.saved, callID)
+	return saved
 }
