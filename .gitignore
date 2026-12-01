@@ -33,4 +33,4 @@ coverage.out
 *.prof
 
 # docs
-/docs/architecture
+/docs/spec

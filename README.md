@@ -1,10 +1,10 @@
 # Pi-go-coding-agent
 
-基于现有 Go Agent 核心的本地 coding-agent：读取与搜索源码，经过逐次审批创建或精确修改文件，再执行测试和构建。默认只读，不引入新框架。
+用 Go 实现的本地编码 Agent。CLI 默认只读，可检索源码和解释调用链；在交互终端启用写工具后，可逐次审批文件创建、精确编辑和命令执行。CLI 与本机 HTTP/SSE 共用模型和工具循环，可按需接入 Runbook 知识库与只读运维查询。
 
-## 运行
+## 快速开始
 
-需要 Go 1.25+ 和支持 SSE 工具调用的 OpenAI 兼容模型。CLI 直接在本机运行，无需注册账号或启动 Agent 服务。命令执行支持 Linux/WSL。按需安全设置 `PI_AGENT_API_KEY`，不要把密钥写入源码。
+需要 Go 1.25+ 和支持工具调用与 SSE 的 OpenAI 兼容端点。CLI 直接在本机运行，命令工具支持 Linux/WSL。端点要求鉴权时，通过环境变量设置 `PI_AGENT_API_KEY`。
 
 ```bash
 export PI_AGENT_BASE_URL='http://127.0.0.1:8000/v1'
@@ -17,14 +17,60 @@ go run ./cmd/pi-agent -workdir . -p '这个项目的工具调用从哪里进入�
 go run ./cmd/pi-agent -workdir . -allow-write -p '修复指定缺陷，并运行相关测试'
 ```
 
-- 默认提供 `list_directory`、`read_file`、`search_text`。显式开启写权限后增加 `create_file`、`edit_file` 和 `run_command`。
-- 编辑要求全文件 SHA-256 一致、旧文本唯一匹配；新建不覆盖。拒绝审批、空输入和 EOF 都不会执行该操作。
-- `-max-rounds` 默认 20，`-timeout` 默认 5m（不含审批等待）；命令默认 30 秒、上限 120 秒；`-verbose` 输出工具状态。
-- 文件工具跳过隐藏路径、`config.env` 与符号链接，仅处理不超过 256 KiB 的 UTF-8 文本。搜索会报告跳过和截断；目录列表最多检查 64 项。
-- 命令以当前用户权限运行，工作目录不是沙箱。任务、选读源码及命令输出会发往模型端点，请使用可信工作区与端点。
-- 默认每次运行独立，可用 `-session` 保存并续接对话。退出码 0 表示运行正常结束，具体测试结果请查看工具输出。
+| CLI 工具 | 启用方式 |
+| --- | --- |
+| `list_directory`、`read_file`、`search_text` | 默认注册 |
+| `create_file`、`edit_file`、`run_command` | 交互终端传入 `-allow-write`，每次操作输入 `yes` |
+| `knowledge_search` | 传入 `-rag-config`，查询已导入的知识索引 |
+| `prometheus_query`、`prometheus_range_query`、`prometheus_alerts`、`rabbitmq_queue_status` | 传入 `-ops-config`，按服务配置注册 |
 
-Go 模块名为 `Pigo-agent`。本地设计文档位于 `docs/architecture/coding-agent-spec.md`。
+- 文件操作限定在工作区内，跳过隐藏路径、`config.env` 和符号链接。文本文件上限为 256 KiB，目录列表最多检查 64 项。编辑校验全文件 SHA-256 和旧文本的唯一匹配，新建使用排他创建。
+- `-max-rounds` 默认 20，`-timeout` 默认 5 分钟（不含审批等待）。单条命令默认 30 秒，上限 120 秒。`-verbose` 将工具状态写入 stderr。
+- 命令以当前用户权限运行，`-workdir` 只设置命令工作目录。任务、选读源码和工具输出可能发送到配置的模型端点。
+- stdout 输出最终回答。退出码 0 表示运行正常结束，具体测试和构建结果见工具输出。
+
+## 架构总览
+
+```mermaid
+flowchart TB
+    User["终端用户<br/>本机 HTTP 客户端"]
+    subgraph Process["Agent 进程"]
+        CLI["cmd/pi-agent<br/>CLI 单次任务<br/>逐次审批"]
+        HTTP["cmd/agent<br/>HTTP/SSE<br/>会话与运行管理"]
+        Loop["internal/runtime<br/>模型与工具循环<br/>上下文裁剪"]
+        Model["provider/openai<br/>协议转换<br/>流式解析"]
+        Gate["工具流水线<br/>准备 → 审批 → 执行 → 收尾"]
+        Workspace["tools/workspace<br/>仅 CLI 注册"]
+        Ops["tools/ops<br/>按配置启用"]
+    end
+    DB[("本机 SQLite<br/>CLI 与 HTTP 分库")]
+    FS["工作区文件 / Linux 命令"]
+    subgraph Services["配置的服务端点"]
+        LLM["OpenAI 兼容模型"]
+        RAG["Embedding / Qdrant<br/>可选 Reranker"]
+        Metrics["Prometheus / RabbitMQ"]
+    end
+    User --> CLI & HTTP
+    CLI --> Loop
+    HTTP --> Loop
+    CLI -.->|完整轮次| DB
+    HTTP -.->|会话与执行记录| DB
+    Loop <-->|请求 / 助手终态| Model
+    Model <-->|Chat Completions / SSE| LLM
+    Loop <-->|调用 / 回填| Gate
+    Gate --> Workspace & Ops
+    Workspace --> FS
+    Ops --> RAG & Metrics
+```
+
+实线表示调用和回填，虚线表示 SQLite 持久化。分层参考 [pigo 架构总览](https://github.com/smallnest/pigo#架构总览)。
+
+- **共享装配**由 `internal/app` 将配置转换为模型连接和工具集合。`internal/agentcore` 只依赖 Go 标准库，定义消息、事件、工具和钩子契约。
+- **运行循环**先按预算选取完整历史轮次，再发起流式模型请求。收到完整工具调用后，逐个校验参数、执行并回填，直到模型结束或触及预算。普通工具失败作为结果回填，副作用结果未知时停止运行，避免自动重放。
+- **权限边界**在工具执行前生效。CLI 展示本次工具及参数，只对当前调用授权；HTTP 默认只装配启用的只读业务工具。
+- **会话边界**由入口负责。CLI 成功后追加完整轮次；HTTP 记录运行进度、审批和执行结果，通过 SSE 推送增量，并在重启时处理遗留运行。
+
+Go 模块名为 `Pigo-agent`。核心接口、兼容策略和测试计划见 [重构设计](SPEC.md)。
 
 ## 可选的知识检索
 
@@ -41,7 +87,7 @@ go run ./cmd/pi-agent -rag-config configs/config.env -p '队列堆积时该查�
 go run ./cmd/rageval -config configs/config.env
 ```
 
-`-rag-config` 是显式开关。检索只查已有 Qdrant 索引，不创建集合或写入向量。向量化会把检索词发给配置的 Embedding 服务，启用重排时会把候选片段发给重排服务。`rag.docs_dir` 相对于启动 CLI 的当前目录解析，默认 `docs`。模型凭据仍由 `PI_AGENT_*` 环境变量提供。
+运行时只查询已有 Qdrant 索引。检索词会发送给配置的 Embedding 服务，启用重排后，候选片段也会发送给重排服务。`rag.docs_dir` 相对于进程启动目录解析，默认 `docs`。评测配置和指标见 [RAG 评测说明](docs/eval/README.md)。
 
 ## 本地会话与运维工具
 
@@ -51,10 +97,8 @@ go run ./cmd/pi-agent -session project -p '继续梳理刚才的调用链'
 go run ./cmd/pi-agent -ops-config configs/config.env -p '检查当前告警和 orders 队列'
 ```
 
-- `-session` 将完整轮次写入本地 SQLite，按工作区和名称区分。默认库为用户配置目录下的 `pigo/sessions.db`，可用 `-session-db` 指定路径。续接时最多读取最近 20 轮，再按上下文预算裁剪。旧 HTTP 数据库和容器卷保留原状，CLI 不自动导入旧会话。
-- `-ops-config` 仅注册配置中明确启用的 Prometheus 指标、范围与告警查询，以及 RabbitMQ 队列状态查询。填写已有服务地址，通过环境变量提供 RabbitMQ 凭据。工具只发起只读查询。
-
-本地 CLI 无需启动 HTTP 服务或创建账号。
+- `-session` 按工作区和名称保存成功轮次。默认库为用户配置目录下的 `pigo/sessions.db`，可用 `-session-db` 指定路径。续接最多加载最近 20 轮，再按上下文预算裁剪。
+- `-ops-config` 读取 [配置模板](configs/config.example.env) 中的 `prometheus` 和 `rabbitmq` 配置。启用所需服务并通过环境变量提供地址与凭据。
 
 ## 可选的本机 HTTP 接口
 
@@ -73,7 +117,7 @@ curl -X POST http://127.0.0.1:8091/v1/conversations
 | 订阅 SSE | `GET /v1/runs/{id}/events`，先返回快照，再推送实时事件 |
 | 查看、决定工具审批 | `GET /v1/runs/{id}/approvals`、`POST /v1/approvals/{id}/decision`，提交 `{"decision":"approve"}` 或 `{"decision":"reject"}` |
 
-接口无需登录或 Token，仅监听回环地址。同一台机器上的进程可访问这些接口，请勿转发到公网。命令默认只注册启用的只读工具，审批流仍可处理注册时标记为需要审批的工具。SSE 断线后可查询已保存的新状态。
+接口无需登录或 Token，仅监听回环地址。同一台机器上的进程可访问这些接口，请勿转发到公网。审批接口处理标记为需要审批的工具，默认装配的业务工具均为只读。SSE 断线后可查询已保存的状态。
 
 HTTP 默认使用 `data/http-agent.db`，可用 `-db` 改路径。旧账号数据库会被拒绝打开，CLI 的 `-session` 数据库也应独立使用。
 
