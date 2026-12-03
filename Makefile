@@ -31,7 +31,7 @@ test: ## 运行全部测试
 	go test ./... -count=1
 
 test-race: ## 运行关键并发测试
-	go test -race ./cmd/pi-agent ./internal/agentcore ./internal/runtime ./internal/provider/openai ./internal/clisession ./internal/api/agent ./internal/session ./internal/store ./internal/tools/... -count=1
+	go test -race ./internal/cli ./internal/agentcore ./internal/runtime ./internal/provider/openai ./internal/clisession ./internal/api/agent ./internal/session ./internal/store ./internal/tools/... -count=1
 
 vet: ## go vet
 	go vet ./...

@@ -9,8 +9,15 @@
 ```bash
 export PI_AGENT_BASE_URL='http://127.0.0.1:8000/v1'
 export PI_AGENT_MODEL='your-model'
+export PI_AGENT_API_KEY='xxxx'
 
-# 默认只读
+# 交互式 REPL：在终端启动一次，连续提问；输入 /exit 或 Ctrl+D 退出
+go run ./cmd/pi-agent -workdir .
+
+# 命名会话：连续提问并保存成功轮次，重启后继续
+go run ./cmd/pi-agent -workdir . -session project
+
+# 单次任务：沿用精简输出，退出码表示本轮结果
 go run ./cmd/pi-agent -workdir . -p '这个项目的工具调用从哪里进入？请给出文件和行号。'
 
 # 在交互终端中，每次展示修改或命令并输入 yes 才执行
@@ -27,7 +34,8 @@ go run ./cmd/pi-agent -workdir . -allow-write -p '修复指定缺陷，并运行
 - 文件操作限定在工作区内，跳过隐藏路径、`config.env` 和符号链接。文本文件上限为 256 KiB，目录列表最多检查 64 项。编辑校验全文件 SHA-256 和旧文本的唯一匹配，新建使用排他创建。
 - `-max-rounds` 默认 20，`-timeout` 默认 5 分钟（不含审批等待）。单条命令默认 30 秒，上限 120 秒。`-verbose` 将工具状态写入 stderr。
 - 命令以当前用户权限运行，`-workdir` 只设置命令工作目录。任务、选读源码和工具输出可能发送到配置的模型端点。
-- stdout 输出最终回答。退出码 0 表示运行正常结束，具体测试和构建结果见工具输出。
+- REPL 把提示符、审批和诊断写入 stderr，助手回答流式写入 stdout；每轮结束回到 `pi>`。空行重新提示，`/exit` 退出。运行或审批期间 Ctrl+C 只取消当前任务，空闲时 Ctrl+C 或 EOF 结束会话。
+- 单次模式只在 stdout 输出最终回答。退出码 0 表示运行正常结束，具体测试和构建结果见工具输出。
 
 ## 架构总览
 
@@ -92,6 +100,10 @@ go run ./cmd/rageval -config configs/config.env
 ## 本地会话与运维工具
 
 ```bash
+# 同一命名会话内连续追问
+go run ./cmd/pi-agent -session project
+
+# 分多次启动续接同一会话
 go run ./cmd/pi-agent -session project -p '分析入口文件'
 go run ./cmd/pi-agent -session project -p '继续梳理刚才的调用链'
 go run ./cmd/pi-agent -ops-config configs/config.env -p '检查当前告警和 orders 队列'

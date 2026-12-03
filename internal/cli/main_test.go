@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -76,7 +76,7 @@ func TestRunReadsWorkspaceThroughModel(t *testing.T) {
 		"PI_AGENT_MODEL":    "test-model",
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"-workdir", root, "-p", "入口文件是什么？"}, func(key string) string {
+	code := Run(context.Background(), []string{"-workdir", root, "-p", "入口文件是什么？"}, func(key string) string {
 		return env[key]
 	}, &stdout, &stderr)
 	if code != 0 || stderr.Len() != 0 || strings.TrimSpace(stdout.String()) != "main.go:1 声明了 main 包。" {

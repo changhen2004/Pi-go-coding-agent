@@ -111,25 +111,29 @@ func (s *Store) Load(ctx context.Context) ([]agentcore.Turn, int64, error) {
 	return history, latest, rows.Err()
 }
 
-// Append 仅在会话版本未变化时追加一轮，避免两个终端覆盖或交错写入。
-func (s *Store) Append(ctx context.Context, version int64, turn agentcore.Turn) error {
+// Append 仅在会话版本未变化时追加一轮，返回实际插入的行 ID 作为新版本。
+//
+// 行 ID 在整个数据库中递增，不同会话交错写入时会跳号；调用方必须使用
+// 返回值而不是旧版本加一。条件不成立时不插入任何行并返回冲突错误。
+func (s *Store) Append(ctx context.Context, version int64, turn agentcore.Turn) (int64, error) {
 	data, err := encodeTurn(turn)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	result, err := s.db.ExecContext(ctx, `
+	var id int64
+	err = s.db.QueryRowContext(ctx, `
 		INSERT INTO cli_turns(workspace, name, messages)
 		SELECT ?, ?, ?
 		WHERE COALESCE((SELECT MAX(id) FROM cli_turns WHERE workspace = ? AND name = ?), 0) = ?
-	`, s.workspace, s.name, string(data), s.workspace, s.name, version)
+		RETURNING id
+	`, s.workspace, s.name, string(data), s.workspace, s.name, version).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, errors.New("会话已被另一个进程更新，本轮未保存")
+	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	rows, err := result.RowsAffected()
-	if err == nil && rows == 0 {
-		return errors.New("会话已被另一个进程更新，本轮未保存")
-	}
-	return err
+	return id, nil
 }
 
 // --- 旧数组格式边界 ---

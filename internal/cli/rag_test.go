@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -101,7 +101,7 @@ func TestRunRetrievesKnowledgeWithoutIndexing(t *testing.T) {
 	}
 	env := map[string]string{"PI_AGENT_BASE_URL": services.URL + "/v1", "PI_AGENT_MODEL": "test"}
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"-workdir", root, "-rag-config", cfg, "-p", "查询 Runbook"}, func(key string) string { return env[key] }, &stdout, &stderr)
+	code := Run(context.Background(), []string{"-workdir", root, "-rag-config", cfg, "-p", "查询 Runbook"}, func(key string) string { return env[key] }, &stdout, &stderr)
 	if code != 0 || strings.TrimSpace(stdout.String()) != "查询完成" {
 		t.Fatalf("退出码=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}

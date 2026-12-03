@@ -28,10 +28,11 @@ func TestStoreIsolatesWorkspaceAndRejectsStaleAppend(t *testing.T) {
 		agentcore.UserMessage{Text: "问题"},
 		agentcore.AssistantMessage{Content: []agentcore.Block{agentcore.Text{Text: "回答"}}, StopReason: agentcore.StopEnd},
 	}}
-	if err := first.Append(ctx, 0, turn); err != nil {
-		t.Fatal(err)
+	id, err := first.Append(ctx, 0, turn)
+	if err != nil || id == 0 {
+		t.Fatalf("Append: id=%d err=%v", id, err)
 	}
-	if err := first.Append(ctx, 0, turn); err == nil {
+	if _, err := first.Append(ctx, 0, turn); err == nil {
 		t.Fatal("过期版本不应写入")
 	}
 	got, version, err := first.Load(ctx)
@@ -41,6 +42,53 @@ func TestStoreIsolatesWorkspaceAndRejectsStaleAppend(t *testing.T) {
 	got, version, err = second.Load(ctx)
 	if err != nil || len(got) != 0 || version != 0 {
 		t.Fatalf("跨工作区读到会话: len=%d version=%d err=%v", len(got), version, err)
+	}
+}
+
+// TestAppendReturnsActualIDAcrossSessions 验证版本来自实际插入行 ID：
+// 不同会话交错写入会跳号，不能由旧版本加一推算。
+func TestAppendReturnsActualIDAcrossSessions(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "history.db")
+	first, err := Open(ctx, path, "/ws", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := Open(ctx, path, "/ws", "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+
+	turn := agentcore.Turn{Messages: []agentcore.Message{
+		agentcore.UserMessage{Text: "问题"},
+		agentcore.AssistantMessage{Content: []agentcore.Block{agentcore.Text{Text: "回答"}}, StopReason: agentcore.StopEnd},
+	}}
+	firstID, err := first.Append(ctx, 0, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := second.Append(ctx, 0, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondID <= firstID {
+		t.Fatalf("不同会话行 ID 未前进: first=%d second=%d", firstID, secondID)
+	}
+	nextID, err := first.Append(ctx, firstID, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextID <= secondID {
+		t.Fatalf("交错写入后版本未取实际行 ID: second=%d next=%d", secondID, nextID)
+	}
+	if _, err := first.Append(ctx, firstID, turn); err == nil {
+		t.Fatal("过期版本不应写入")
+	}
+	history, version, err := first.Load(ctx)
+	if err != nil || len(history) != 2 || version != nextID {
+		t.Fatalf("会话状态错误: len=%d version=%d err=%v", len(history), version, err)
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 	"Pigo-agent/configs"
 	"Pigo-agent/internal/app"
 	"Pigo-agent/internal/knowledge/evaluation"
-	"Pigo-agent/internal/knowledge/rag"
 )
 
 func main() {
@@ -36,14 +35,11 @@ func run(configPath, qrelsPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.ValidateRAG(); err != nil {
-		return err
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	builder, err := rag.New(app.KnowledgeConfig(cfg))
+	builder, err := app.NewKnowledgeBuilder(cfg)
 	if err != nil {
 		return err
 	}

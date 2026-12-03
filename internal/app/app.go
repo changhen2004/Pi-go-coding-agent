@@ -25,8 +25,8 @@ func NewStream(model config.ModelConfig) agentcore.StreamFunc {
 	return openai.NewStream(model.BaseURL, model.APIKey, model.Model)
 }
 
-// KnowledgeConfig 把应用配置映射为知识库装配配置，供导入、评测与工具复用。
-func KnowledgeConfig(cfg *config.Config) rag.Config {
+// knowledgeConfig 把应用配置映射为知识库装配配置，供导入、评测与工具复用。
+func knowledgeConfig(cfg *config.Config) rag.Config {
 	return rag.Config{
 		DocsDir:      cfg.RAG.DocsDir,
 		QdrantURL:    cfg.Qdrant.URL,
@@ -77,12 +77,17 @@ func OpsTools(cfg *config.Config) ([]agentcore.Tool, error) {
 	return available, nil
 }
 
+// NewKnowledgeBuilder 按应用配置创建已校验的知识库构建器。
+func NewKnowledgeBuilder(cfg *config.Config) (*rag.Builder, error) {
+	if err := cfg.ValidateRAG(); err != nil {
+		return nil, err
+	}
+	return rag.New(knowledgeConfig(cfg))
+}
+
 // KnowledgeTool 返回只读知识工具和用于释放资源的 Builder。
 func KnowledgeTool(cfg *config.Config) (agentcore.Tool, io.Closer, error) {
-	if err := cfg.ValidateRAG(); err != nil {
-		return agentcore.Tool{}, nil, err
-	}
-	builder, err := rag.New(KnowledgeConfig(cfg))
+	builder, err := NewKnowledgeBuilder(cfg)
 	if err != nil {
 		return agentcore.Tool{}, nil, err
 	}

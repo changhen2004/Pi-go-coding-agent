@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -87,7 +87,7 @@ func TestCLIResumesReadOnlyOpsSession(t *testing.T) {
 	} {
 		var stdout, stderr bytes.Buffer
 		args := []string{"-workdir", root, "-ops-config", cfg, "-session", "ops", "-session-db", filepath.Join(root, "sessions.db"), "-p", step.prompt}
-		code := run(context.Background(), args, func(key string) string { return env[key] }, &stdout, &stderr)
+		code := Run(context.Background(), args, func(key string) string { return env[key] }, &stdout, &stderr)
 		if code != step.code || strings.TrimSpace(stdout.String()) != step.reply {
 			t.Fatalf("任务 %q: 退出码=%d stdout=%q stderr=%q", step.prompt, code, stdout.String(), stderr.String())
 		}

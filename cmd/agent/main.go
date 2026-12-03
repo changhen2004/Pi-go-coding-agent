@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -48,18 +49,8 @@ func run(ctx context.Context, configPath, listenAddr, dbPath string) error {
 		}
 	}
 	settings := cfg.AgentService
-	if listenAddr == "" {
-		listenAddr = settings.ListenAddr
-		if listenAddr == "" {
-			listenAddr = "127.0.0.1:8091"
-		}
-	}
-	if dbPath == "" {
-		dbPath = settings.DBPath
-		if dbPath == "" {
-			dbPath = "data/http-agent.db"
-		}
-	}
+	listenAddr = cmp.Or(listenAddr, settings.ListenAddr, "127.0.0.1:8091")
+	dbPath = cmp.Or(dbPath, settings.DBPath, "data/http-agent.db")
 	address, err := loopbackAddress(listenAddr)
 	if err != nil {
 		return err
